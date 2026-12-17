@@ -1,0 +1,29 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and run the offline tests
+        shell: cmd
+        run: live\build.bat
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check the C model against Python's arch
+        run: |
+          pip install --quiet arch==9.0.0
+          python live/tests/check_against_arch.py
+      - name: Check the scripts parse
+        run: |
+          python -m py_compile research/market_tests.py
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/live/schedule.ps1", [ref]$null, [ref]$errors)
+          if ($errors) { $errors; exit 1 }

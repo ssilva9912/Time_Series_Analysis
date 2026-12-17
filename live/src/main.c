@@ -10,6 +10,7 @@
 #include <time.h>
 #include "feed.h"
 #include "model.h"
+#include "score.h"
 #include "store.h"
 #include "ui.h"
 
@@ -20,6 +21,8 @@
 #define PENDING       64
 #define HIST          240              /* bars sent to the dashboard chart */
 #define LATER         15
+#define MODEL_ID      "garch-t-1"      /* change when the model changes, so scores stay separate */
+#define CARD_MS       60000.0
 #define FIT_BARS_MIN  300
 #define FIT_BARS_MAX  10000            /* fit on recent bars only, about 7 to 10 days */
 #define MAX_SERIES    600000
@@ -85,6 +88,10 @@ static Row rows[MAX_SYMS];
 static int nrows;                      /* slots ever used; only the dashboard frees any */
 static volatile LONG slot[MAX_SYMS];
 static HANDLE threads[MAX_SYMS];
+static Card cards[MAX_SYMS];
+
+static int load_stored(Series *s, const char *sym);
+static int make_card(const Series *s, const char *sym, Card *card);
 static SRWLOCK lock = SRWLOCK_INIT;
 static volatile LONG stopping;
 static int poll_ms = 5000;
@@ -126,15 +133,17 @@ static unsigned __stdcall worker(void *arg)
     Pending pend[PENDING] = {0};
     Params p = {0};
     State st = {0};
-    double last_fit = 0;
+    double last_fit = 0, last_card = 0;
+    int loaded = 0;
     Row row;
 
     if (!s || !ch || !feed) { set_status(id, "could not start"); goto out; }
     row = rows[id];
+    load_stored(s, row.symbol);
 
     while (!stopping && slot[id] == SLOT_ON) {
         double start = now_ms(), net = 0, parse = 0;
-        int rc = feed_chart(feed, row.symbol, s->n ? "1d" : "7d", "1m", ch, &net, &parse);
+        int rc = feed_chart(feed, row.symbol, loaded ? "1d" : "7d", "1m", ch, &net, &parse);
         if (rc) {
             char msg[48];
             describe_error(rc, msg, sizeof msg);
@@ -143,6 +152,7 @@ static unsigned __stdcall worker(void *arg)
             if (fails < 5) fails++;
         } else {
             fails = 0;
+            loaded = 1;
             double t0 = now_ms();
             int from = s->n;
             long long newest = from ? s->t[from - 1] : 0;
@@ -199,6 +209,16 @@ static unsigned __stdcall worker(void *arg)
             AcquireSRWLockExclusive(&lock);
             rows[id] = row;
             ReleaseSRWLockExclusive(&lock);
+
+            if (!last_card || now_ms() - last_card > CARD_MS) {
+                Card card;
+                if (make_card(s, row.symbol, &card)) {
+                    AcquireSRWLockExclusive(&lock);
+                    cards[id] = card;
+                    ReleaseSRWLockExclusive(&lock);
+                }
+                last_card = now_ms();
+            }
 
             /* Refit after publishing so the user never waits for it. */
             if (fitted && now_ms() - last_fit > REFIT_MS) {
@@ -431,23 +451,37 @@ static int bar_at(const Series *s, int i, int h)
     return -1;
 }
 
-static double interval_score(double y, double lo, double hi)
+/* The baseline: where the middle 95% of recent h-minute moves fell, whatever the volatility now. */
+static void fixed_range(const Series *s, int end, int h, double *tmp, double *lo, double *hi)
 {
-    return (hi - lo) + (y < lo ? 40 * (lo - y) : y > hi ? 40 * (y - hi) : 0);
+    int c = 0;
+    for (int j = end > FIT_BARS_MAX ? end - FIT_BARS_MAX : 0; j < end; j++) {
+        int e = bar_at(s, j, h);
+        if (e >= 0 && e <= end) tmp[c++] = RET_SCALE * log(s->c[e] / s->c[j]);
+    }
+    qsort(tmp, c, sizeof *tmp, cmp_dbl);
+    *lo = c ? tmp[(int)(0.025 * (c - 1))] : 0;
+    *hi = c ? tmp[(int)(0.975 * (c - 1))] : 0;
+}
+
+/* Starts s with the bars on disk. Returns 0 if the file is damaged. */
+static int load_stored(Series *s, const char *sym)
+{
+    char path[MAX_PATH];
+    Bar *old;
+    data_path(sym, path, sizeof path);
+    int n = store_load(path, &old);
+    s->n = 0;
+    for (int i = 0; i < n; i++) series_add(s, old[i].t, old[i].c);
+    free(old);
+    return n >= 0;
 }
 
 static int load_series(Feed *feed, const char *sym, Series *s)
 {
     Chart *ch = calloc(1, sizeof *ch);
     if (!ch) return 0;
-    char path[MAX_PATH];
-    Bar *old;
-    data_path(sym, path, sizeof path);
-    int stored = store_load(path, &old);
-    if (stored < 0) printf("%s: ignoring unreadable or damaged %s\n", sym, path);
-    s->n = 0;
-    for (int i = 0; i < stored; i++) series_add(s, old[i].t, old[i].c);
-    free(old);
+    if (!load_stored(s, sym)) printf("%s: ignoring its unreadable or damaged bar file\n", sym);
     int rc = feed_chart(feed, sym, "7d", "1m", ch, NULL, NULL);
     if (!rc) for (int i = 0; i < ch->n; i++) series_add(s, ch->t[i], ch->c[i]);
     else { char m[48]; describe_error(rc, m, sizeof m); printf("%s: %s\n", sym, m); }
@@ -471,16 +505,7 @@ static void backtest(const Series *s, const char *sym)
         if (i - last_refit >= REFIT) {
             if (!fit_recent(s, i + 1, &p, &st)) { printf("%s: fit failed\n", sym); break; }
             last_refit = i;
-            for (int k = 0; k < NH; k++) {     /* constant-volatility baseline */
-                int c = 0;
-                for (int j = i > FIT_BARS_MAX ? i - FIT_BARS_MAX : 0; j < i; j++) {
-                    int e = bar_at(s, j, H[k]);
-                    if (e >= 0 && e <= i) tmp[c++] = RET_SCALE * log(s->c[e] / s->c[j]);
-                }
-                qsort(tmp, c, sizeof *tmp, cmp_dbl);
-                qlo[k] = c ? tmp[(int)(0.025 * (c - 1))] : 0;
-                qhi[k] = c ? tmp[(int)(0.975 * (c - 1))] : 0;
-            }
+            for (int k = 0; k < NH; k++) fixed_range(s, i, H[k], tmp, &qlo[k], &qhi[k]);
         } else model_update(&p, &st, s->r[i], s->gap[i]);
 
         for (int k = 0; k < NH; k++) {
@@ -530,6 +555,150 @@ static int run_backtest(void)
     feed_close(feed);
     free(s);
     return !ok;
+}
+
+/* ---- forecast log and track record ---- */
+
+static void log_path(const char *sym, char *b, size_t n)
+{
+    snprintf(b, n, "%s\\%s_forecasts.csv", data_dir, sym);
+}
+
+static double close_at(const void *ctx, long long t)
+{
+    const Series *s = ctx;
+    int lo = 0, hi = s->n - 1;
+    for (t -= BAR; lo <= hi;) {            /* a bar that opens at t - 60 closes at t */
+        int m = (lo + hi) / 2;
+        if (s->t[m] == t) return s->c[m];
+        if (s->t[m] < t) lo = m + 1; else hi = m - 1;
+    }
+    return 0;
+}
+
+static int make_card(const Series *s, const char *sym, Card *card)
+{
+    char path[MAX_PATH];
+    Entry *e;
+    log_path(sym, path, sizeof path);
+    int n = log_load(path, &e, &card->bad);
+    if (n < 0) return 0;
+    score_card(e, n, close_at, s, s->n ? s->t[s->n - 1] + BAR : 0, card);
+    free(e);
+    return 1;
+}
+
+/* Makes one set of forecasts per symbol, writes them down and exits. */
+static int run_log(void)
+{
+    Feed *feed = feed_open();
+    Series *s = malloc(sizeof *s);
+    double *tmp = malloc(sizeof(double) * FIT_BARS_MAX);
+    int failed = 0;
+    if (!feed || !s || !tmp) { printf("could not start\n"); return 1; }
+    if (!CreateDirectoryA(data_dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        printf("Cannot create folder: %s\n", data_dir);
+        return 1;
+    }
+    HANDLE mutex = CreateMutexA(NULL, FALSE, "tsa-logger");
+    if (!mutex || WaitForSingleObject(mutex, 60000) == WAIT_TIMEOUT) {
+        printf("Another logger is still running.\n");
+        return 1;
+    }
+    for (int i = 0; i < nrows; i++) {
+        const char *sym = rows[i].symbol;
+        char path[MAX_PATH], stamp[32];
+        Entry e[NKIND] = {0};
+        Params p;
+        State st;
+        time_t now = time(NULL);
+        struct tm tm;
+        localtime_s(&tm, &now);
+        strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M", &tm);
+        printf("%s  %-9s ", stamp, sym);
+        if (!load_series(feed, sym, s)) { failed = 1; continue; }
+        if (s->n < FIT_BARS_MIN || !fit_recent(s, s->n, &p, &st)) {
+            printf("FAILED: not enough history to fit\n");
+            failed = 1;
+            continue;
+        }
+        int last = s->n - 1;
+        now = time(NULL);                  /* after the work, so "made" is never too early */
+        long long data_to = s->t[last] + BAR, target = (long long)now / BAR * BAR + BAR;
+        if ((target - data_to) / BAR > MAX_STEPS) { printf("market closed, nothing to log\n"); continue; }
+        for (int k = 0; k < NKIND; k++) {
+            Forecast f;
+            double lo, hi;
+            e[k].made = now;
+            e[k].data_to = data_to;
+            e[k].target = target + KIND_MIN[k] * BAR;
+            e[k].kind = KIND_MIN[k];
+            strcpy(e[k].model, MODEL_ID);
+            int steps = (int)((e[k].target - data_to) / BAR);
+            model_forecast(&p, &st, s->c[last], steps, &f);
+            fixed_range(s, last, steps, tmp, &lo, &hi);
+            e[k].last = s->c[last];
+            e[k].price = f.price;
+            e[k].lo80 = f.lo80; e[k].hi80 = f.hi80;
+            e[k].lo95 = f.lo95; e[k].hi95 = f.hi95;
+            e[k].p_up = f.p_up;
+            e[k].fix_lo = s->c[last] * exp(lo / RET_SCALE);
+            e[k].fix_hi = s->c[last] * exp(hi / RET_SCALE);
+        }
+        log_path(sym, path, sizeof path);
+        int rc = log_append(path, e, NKIND);
+        if (rc < 0) { printf("FAILED: cannot write %s\n", path); failed = 1; }
+        else if (!rc) printf("already logged this quarter hour\n");
+        else printf("logged %d forecasts, prices up to %lld min ago\n", NKIND, ((long long)now - data_to) / 60);
+    }
+    ReleaseMutex(mutex);
+    CloseHandle(mutex);
+    feed_close(feed);
+    free(s);
+    free(tmp);
+    return failed;
+}
+
+static const char *kind_name(int k)
+{
+    static const char *const names[NKIND] = { "this minute", "15 min later", "60 min later" };
+    return names[k];
+}
+
+static int run_score(void)
+{
+    Feed *feed = feed_open();
+    Series *s = malloc(sizeof *s);
+    if (!feed || !s) { printf("could not start\n"); return 1; }
+    for (int i = 0; i < nrows; i++) {
+        Card c = {0};
+        char day[32];
+        load_series(feed, rows[i].symbol, s);
+        if (!make_card(s, rows[i].symbol, &c)) { printf("%s: cannot read its forecast log\n", rows[i].symbol); continue; }
+        printf("\n%s  ", rows[i].symbol);
+        if (!c.sets) { printf("no forecasts logged yet\n"); continue; }
+        time_t t = (time_t)c.first_made;
+        struct tm tm;
+        localtime_s(&tm, &t);
+        strftime(day, sizeof day, "%Y-%m-%d %H:%M", &tm);
+        printf("%d sets logged since %s%s\n", c.sets, day, c.bad ? " (some damaged lines skipped)" : "");
+        printf("%-13s %6s %7s %7s %11s %11s %8s %9s  %s\n", "for", "scored", "in 80%", "in 95%", "price err",
+               "range skill", "waiting", "no price", "verdict");
+        for (int k = 0; k < NKIND; k++) {
+            const KindScore *x = &c.k[k];
+            printf("%-13s %6d ", kind_name(k), x->n);
+            if (x->n) printf("%6.1f%% %6.1f%% %+10.1f%% %+10.1f%%", 100.0 * x->in80 / x->n, 100.0 * x->in95 / x->n,
+                             x->err_naive > 0 ? 100 * (x->err / x->err_naive - 1) : 0.0,
+                             x->width_fix > 0 ? 100 * (1 - x->width / x->width_fix) : 0.0);
+            else printf("%7s %7s %11s %11s", "-", "-", "-", "-");
+            printf(" %8d %9d  %s\n", x->pending, x->noprice, verdict_text(x->verdict));
+        }
+    }
+    printf("\nprice err: versus assuming no change; negative is better.\n"
+           "range skill: versus fixed-width ranges; positive is better.\n");
+    feed_close(feed);
+    free(s);
+    return 0;
 }
 
 /* ---- latency benchmark ---- */
@@ -591,6 +760,7 @@ static int valid_symbol(const char *s)
 static void set_symbol(int i, const char *s)
 {
     memset(&rows[i], 0, sizeof rows[i]);
+    memset(&cards[i], 0, sizeof cards[i]);
     for (size_t k = 0; s[k]; k++)
         rows[i].symbol[k] = (char)(s[k] >= 'a' && s[k] <= 'z' ? s[k] - 32 : s[k]);
     slot[i] = SLOT_ON;
@@ -648,6 +818,27 @@ static void put_fc(Out *o, const Forecast *f)
     put(o, "[%.9g,%.9g,%.9g,%.9g,%.9g,%.4f]", f->price, f->lo80, f->hi80, f->lo95, f->hi95, f->p_up);
 }
 
+static void put_card(Out *o, const Card *c)
+{
+    put(o, ",\"card\":{\"first\":%lld,\"last\":%lld,\"sets\":%d,\"bad\":%d,\"kinds\":[", c->first_made, c->last_made,
+        c->sets, c->bad);
+    for (int k = 0; k < NKIND; k++) {
+        const KindScore *x = &c->k[k];
+        put(o, "%s{\"min\":%d,\"n\":%d,\"in80\":%d,\"in95\":%d,\"pending\":%d,\"noprice\":%d,\"verdict\":%d,"
+               "\"err\":%.4f,\"skill\":%.4f}", k ? "," : "", KIND_MIN[k], x->n, x->in80, x->in95, x->pending,
+            x->noprice, x->verdict, x->err_naive > 0 ? x->err / x->err_naive - 1 : 0.0,
+            x->width_fix > 0 ? 1 - x->width / x->width_fix : 0.0);
+    }
+    put(o, "],\"days\":[");
+    for (int d = 0; d < c->ndays; d++) {
+        put(o, "%s{\"day\":%lld,\"k\":[", d ? "," : "", c->day[d].day);
+        for (int k = 0; k < NKIND; k++)
+            put(o, "%s[%d,%d,%d]", k ? "," : "", c->day[d].n[k], c->day[d].in80[k], c->day[d].in95[k]);
+        put(o, "]}");
+    }
+    put(o, "]}");
+}
+
 static size_t api_state(const char *selected, char *buf, size_t cap)
 {
     Out o = { buf, 0, cap };
@@ -677,6 +868,7 @@ static size_t api_state(const char *selected, char *buf, size_t cap)
             put(&o, "],\"fan\":[");
             for (int k = 0; k < r->nf; k++) { if (k) put(&o, ","); put_fc(&o, &r->fan[k]); }
             put(&o, "]");
+            put_card(&o, &cards[i]);
         }
         put(&o, "}");
     }
@@ -697,15 +889,18 @@ static int run_ui(int port, int open_browser)
 
 static int usage(void)
 {
-    printf("tsa [ui|watch|once|record|backtest|bench] [options] [SYMBOL ...]\n\n"
+    printf("tsa [ui|watch|once|record|log|score|backtest|bench] [options] [SYMBOL ...]\n\n"
            "  ui        dashboard in your browser (default)\n"
            "  watch     live table in the terminal\n"
            "  once      print the table once and exit\n"
            "  record    save new minute bars to disk and exit; run it at least every 6 days\n"
+           "  log       write down one set of forecasts and exit; at most one per quarter hour\n"
+           "  score     check logged forecasts against what happened\n"
            "  backtest  walk-forward test on recorded bars plus the last 7 days\n"
            "  bench     measure latency\n\n"
            "  --every SECONDS   how often to poll (default 5)\n"
            "  --data FOLDER     where recorded bars are kept (default: live\\data)\n"
+           "  --out FILE        add messages to FILE instead of the screen\n"
            "  --port NUMBER     dashboard port (default 8710)\n"
            "  --no-open         do not open the browser\n\n"
            "Symbols are Yahoo tickers: AAPL, MSFT, ^GSPC, GC=F. Default: GC=F DX-Y.NYB CL=F\n");
@@ -729,6 +924,7 @@ int main(int argc, char **argv)
     int i = 1, port = 8710, open_browser = 1;
     default_data_dir();
     if (argc > 1 && (!strcmp(argv[1], "ui") || !strcmp(argv[1], "watch") || !strcmp(argv[1], "once") || !strcmp(argv[1], "record") ||
+                     !strcmp(argv[1], "log") || !strcmp(argv[1], "score") ||
                      !strcmp(argv[1], "backtest") || !strcmp(argv[1], "bench")))
         cmd = argv[i++];
     for (; i < argc; i++) {
@@ -739,6 +935,8 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--port") && i + 1 < argc) {
             port = atoi(argv[++i]);
             if (port < 1024 || port > 65535) { printf("--port takes 1024 to 65535.\n"); return 2; }
+        } else if (!strcmp(argv[i], "--out") && i + 1 < argc) {
+            if (!freopen(argv[++i], "a", stdout)) return 2;
         } else if (!strcmp(argv[i], "--no-open")) {
             open_browser = 0;
         } else if (!strcmp(argv[i], "--data") && i + 1 < argc) {
@@ -750,6 +948,8 @@ int main(int argc, char **argv)
     if (!nrows) { add_symbol("GC=F"); add_symbol("DX-Y.NYB"); add_symbol("CL=F"); }
     if (!strcmp(cmd, "ui")) return run_ui(port, open_browser);
     if (!strcmp(cmd, "record")) return run_record();
+    if (!strcmp(cmd, "log")) return run_log();
+    if (!strcmp(cmd, "score")) return run_score();
     if (!strcmp(cmd, "backtest")) return run_backtest();
     if (!strcmp(cmd, "bench")) return run_bench();
     return run_live(!strcmp(cmd, "once"));
