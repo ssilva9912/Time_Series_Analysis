@@ -1,61 +1,60 @@
-# Commodity Price Forecasting with Time Series Models
+# Market Volatility Forecasting: From Notebook to Live System
 
-A data science project applying advanced time series techniques to forecast prices for **Gold**, **USD Index**, and **Oil** using real market data from Yahoo Finance API.
+[![Tests](https://github.com/ssilva9912/Time_Series_Analysis/actions/workflows/test.yml/badge.svg)](https://github.com/ssilva9912/Time_Series_Analysis/actions/workflows/test.yml)
 
----
+This project forecasts how far **gold**, the **US dollar index** and **oil** prices are likely to move. It began as a research notebook on time series models and grew into a live system in C, with a dashboard that shows price ranges for the current minute and keeps a track record of its own forecasts.
 
-## Project Overview
+![Dashboard showing the gold price, with forecast ranges widening to the right](docs/images/dashboard.png)
 
-This project extends foundational econometrics knowledge (AR, MA, ARIMA, ARCH) into more advanced territory — including VAR and GARCH — with a focus on building practical forecasting skills using live financial data.
+## What it found
 
----
+- **Volatility can be forecast.** In a walk-forward test on about 3,400 minutes per market, the 95% range caught the one-minute price 94.6% to 96.0% of the time.
+- **Direction mostly cannot.** One-minute direction was right about 52% of the time, and the price forecast was no more accurate than assuming no change.
+- **Simple held up.** GARCH with Student-t errors clearly beat constant volatility on daily data. GJR-GARCH, EGARCH and a HAR-type model gave no significant gain, and MCMC changed the forecast ranges by 2% or less on the full history.
+- **Data matters more than code speed.** An update takes about 0.03 ms to compute, but Yahoo's quotes for these markets are about 10 minutes old.
 
-## Live forecaster
+The minute results cover only 7 days, so treat them as indicative. The [overview](docs/OVERVIEW.md) has the executive summary, system diagram and full results.
 
-`live/` holds a C program that shows live prices with per-minute forecasts. See the [executive summary and system diagram](docs/OVERVIEW.md) and [how to run it](live/README.md).
+## What's in the repository
 
----
+| Path | What it is |
+|---|---|
+| [`Time_Series_Analysis.ipynb`](Time_Series_Analysis.ipynb) | The original research: stationarity tests, VAR and GARCH on daily prices since 2015 |
+| [`live/`](live/README.md) | The live system in C: dashboard, data recorder, forecast log, backtest and tests |
+| [`research/market_tests.py`](research/market_tests.py) | Out-of-sample comparisons of volatility models, direction tests and an MCMC check |
+| [`docs/OVERVIEW.md`](docs/OVERVIEW.md) | Executive summary, system diagram and results |
 
-## Dependencies
+## Run the live system
+
+You need Windows and the Visual Studio Build Tools with the C++ workload. From the repository root:
 
 ```
-pandas
-numpy
-matplotlib
-seaborn
-scipy
-streamlit
-statsmodels
-plotly
-yfinance
-arch
+live\build.bat
+live\build\tsa.exe
 ```
 
-Install with:
+The dashboard opens in your browser. The [usage guide](live/README.md) covers other tickers, the backtest, and how to schedule the recorder and forecast log.
+
+## How the forecasts are checked
+
+- **Walk-forward backtest:** every forecast uses only data available at the time, and is compared with two simple rivals: no change in price, and ranges of a fixed width.
+- **Forecast log:** forecasts are written down before their outcome exists, at most once per quarter hour, and scored later. Verdicts wait for about 100 independent forecasts.
+- **Automatic tests:** GitHub builds every change and checks that the C model matches Python's `arch` package.
+
+## Run the notebook
+
 ```bash
-pip install pandas numpy matplotlib seaborn scipy streamlit statsmodels plotly yfinance arch
+pip install pandas numpy matplotlib seaborn scipy scikit-learn streamlit statsmodels plotly yfinance arch
+jupyter notebook Time_Series_Analysis.ipynb
 ```
+
+It downloads the latest prices from Yahoo Finance, so results will differ slightly from those shown here.
 
 ---
 
-## Running the Notebook
+# The research notebook
 
-```bash
-jupyter notebook "Time_Series_Analysis_1_.ipynb"
-```
-
-> **Note:** Cells that call `yfinance` require an internet connection and will pull the latest available market data. Results may differ slightly from the analysis in the notebook depending on when it is run.
-
----
-
-## File Structure
-
-```
-Time_Series_Analysis_1_.ipynb   # Main analysis notebook
-README.md                        # This file
-```
-
----
+The notebook extends foundational econometrics (AR, MA, ARIMA, ARCH) into VAR and GARCH, using real market data.
 
 ## Data
 
@@ -72,9 +71,9 @@ README.md                        # This file
 ---
 
 ## Methodology
-### 1. Time Series Graph for Each commodity
+### 1. Price history
 
-<img width="1189" height="789" alt="image" src="https://github.com/user-attachments/assets/cc84370f-97d0-440f-ae45-022bf94ccdf1" />
+<img width="1189" height="789" alt="Daily gold, dollar index and oil prices since 2015" src="https://github.com/user-attachments/assets/cc84370f-97d0-440f-ae45-022bf94ccdf1" />
 
 
 ### 2. Missing Data — Cubic Spline Interpolation
@@ -83,7 +82,7 @@ Missing values are filled using cubic spline interpolation (`order=3`). Four int
 - First and second derivatives are continuous at interior knots
 - Natural boundary conditions hold at endpoints
 
-### 2. Stationarity — ADF Test
+### 3. Stationarity — ADF Test
 Augmented Dickey-Fuller tests confirm that all three raw series are **non-stationary**. First differencing is applied, after which all series pass the ADF test at the 5% significance level.
 
 <img width="1534" height="795" alt="image" src="https://github.com/user-attachments/assets/cbcee0bc-573d-4ef1-8765-8b21ba0f8c99" />
@@ -91,13 +90,13 @@ Augmented Dickey-Fuller tests confirm that all three raw series are **non-statio
 <img width="2172" height="1189" alt="image" src="https://github.com/user-attachments/assets/e4bba3eb-063f-419b-83ab-38c0c62d4359" />
 
 
-### 3. ACF / PACF Analysis
+### 4. ACF / PACF Analysis
 Autocorrelation and partial autocorrelation plots on the differenced series indicate that a **first-order lag** (p=1) is appropriate for modeling.
 
 <img width="1489" height="390" alt="image" src="https://github.com/user-attachments/assets/24b14ba2-fd6c-4dff-8a48-1af7b505ec52" />
 
 
-### 4. VAR(1) — Vector Autoregression
+### 5. VAR(1) — Vector Autoregression
 A VAR model is fitted to capture **cross-series dynamics** (e.g., how USD Index movements might influence Gold prices). Lag order is selected via AIC/BIC criteria from a grid search up to 15 lags, with lag 1 chosen.
 
 <img width="2149" height="967" alt="image" src="https://github.com/user-attachments/assets/7bd32f48-aa7f-4ba6-98f6-3e0cdca2ee9e" />
@@ -108,7 +107,7 @@ A VAR model is fitted to capture **cross-series dynamics** (e.g., how USD Index 
 - **Breusch-Pagan test:** Heteroskedasticity detected in Gold and Oil (but not USD Index)
 - **Q-Q plots:** Fat tails in all three residual distributions — normality violated
 
-### 5. GARCH(1,1) — Volatility Modeling
+### 6. GARCH(1,1) — Volatility Modeling
 
 <img width="2049" height="571" alt="image" src="https://github.com/user-attachments/assets/2fb9c146-eaf6-4f1c-a8b1-9e4a63cb35fa" />
 
@@ -120,11 +119,13 @@ is fitted to each series. The model captures time-varying conditional variance:
 
 $$\sigma_t^2 = \omega + \alpha_1 \varepsilon_{t-1}^2 + \beta_1 \sigma_{t-1}^2$$
 
-Outputs include parameter estimates, AIC scores, ACF/PACF of squared residuals, backtesting, and a 5-day price forecast with confidence intervals.
+Outputs include parameter estimates, AIC scores, ACF/PACF of squared residuals, a backtest, and 5-day price and volatility forecasts.
+
+> **Known issue:** the notebook's backtest compares each one-day-ahead forecast with the change five rows later, and has no "no change" baseline, so its error figures should not be relied on. The [overview](docs/OVERVIEW.md#corrections-to-the-notebooks-backtest) explains this, and the live system uses a corrected approach.
 
 ---
 
-## Results Summary
+## Notebook results
 
 | Asset | Model | Key Finding |
 |-------|-------|-------------|
@@ -132,37 +133,37 @@ Outputs include parameter estimates, AIC scores, ACF/PACF of squared residuals, 
 | USD Index | GARCH(1,1) | Relatively stable; homoskedastic residuals in VAR |
 | Oil | GARCH(1,1) | Highest volatility; significant heteroskedasticity |
 
-Gold:
-<img width="1009" height="374" alt="image" src="https://github.com/user-attachments/assets/b6623c62-46ad-4c6b-8e0f-b5be6c62c810" />
+**Gold price forecast**
+<img width="1009" height="374" alt="Gold price since 2015 with forecast" src="https://github.com/user-attachments/assets/b6623c62-46ad-4c6b-8e0f-b5be6c62c810" />
 
-Five day volatility forecast:
+**Gold, last 5 days and 5-day forecast**
 
-<img width="844" height="374" alt="image" src="https://github.com/user-attachments/assets/3113106d-13e0-4390-8ed6-a7d39b13a7c7" />
+<img width="844" height="374" alt="Gold price, last 5 days and 5-day forecast" src="https://github.com/user-attachments/assets/3113106d-13e0-4390-8ed6-a7d39b13a7c7" />
 
-last 30 days + 5 day Forecast of gold volatility:
-
-
-<img width="993" height="374" alt="image" src="https://github.com/user-attachments/assets/ed449de1-86f5-44e5-af86-688a83492a66" />
-
-Us index:
-
-<img width="1000" height="374" alt="image" src="https://github.com/user-attachments/assets/71902415-02a7-4e0a-b584-e3e99a69e7df" />
-
-<img width="840" height="374" alt="image" src="https://github.com/user-attachments/assets/3ff005f9-9c00-4479-bebe-636c00a9f4e2" />
-
-Oil Price Forecast:
-
-<img width="1000" height="374" alt="image" src="https://github.com/user-attachments/assets/8d8d6c24-9609-4df5-9b90-dee3da0e640b" />
-
-<img width="840" height="374" alt="image" src="https://github.com/user-attachments/assets/176ecc0c-6374-446a-a533-e9691fd335b5" />
-
-Volatility of Oil:
-
-<img width="997" height="374" alt="image" src="https://github.com/user-attachments/assets/9ba411b6-87c2-4e74-9cb3-3073fe74d509" />
+**Gold volatility, last 30 days and 5-day forecast**
 
 
+<img width="993" height="374" alt="Gold volatility, last 30 days and 5-day forecast" src="https://github.com/user-attachments/assets/ed449de1-86f5-44e5-af86-688a83492a66" />
 
+**US dollar index**
 
+<img width="1000" height="374" alt="Dollar index since 2015 with forecast" src="https://github.com/user-attachments/assets/71902415-02a7-4e0a-b584-e3e99a69e7df" />
+
+<img width="840" height="374" alt="Dollar index, last 5 days and 5-day forecast" src="https://github.com/user-attachments/assets/3ff005f9-9c00-4479-bebe-636c00a9f4e2" />
+
+**Oil price forecast**
+
+<img width="1000" height="374" alt="Oil price since 2015 with forecast" src="https://github.com/user-attachments/assets/8d8d6c24-9609-4df5-9b90-dee3da0e640b" />
+
+<img width="840" height="374" alt="Oil price, last 5 days and 5-day forecast" src="https://github.com/user-attachments/assets/176ecc0c-6374-446a-a533-e9691fd335b5" />
+
+**Oil volatility**
+
+<img width="997" height="374" alt="Oil volatility, last 30 days and 5-day forecast" src="https://github.com/user-attachments/assets/9ba411b6-87c2-4e74-9cb3-3073fe74d509" />
 
 - VAR(1) captures cross-asset dynamics but is limited by non-normal, heteroskedastic residuals
 - GARCH(1,1) with Student-*t* errors is the preferred model for volatility forecasting given fat tails
+
+---
+
+This is a research project, not investment advice.
