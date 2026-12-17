@@ -10,6 +10,12 @@ This project extends foundational econometrics knowledge (AR, MA, ARIMA, ARCH) i
 
 ---
 
+## Live forecaster
+
+`live/` holds a C program that shows live prices with per-minute forecasts. See the [executive summary and system diagram](docs/OVERVIEW.md) and [how to run it](live/README.md).
+
+---
+
 ## Dependencies
 
 ```

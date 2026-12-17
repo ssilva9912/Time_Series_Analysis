@@ -1,0 +1,61 @@
+# Live market forecaster: overview
+
+## Executive summary
+
+**What it is.** A small C program with a browser dashboard that shows live prices for gold, the US dollar index, oil or any Yahoo ticker, with a forecast for the current minute and 15 minutes later. It can also save every minute bar to disk. It runs the notebook's model, AR(1)-GARCH(1,1) with Student-t errors, on one-minute returns.
+
+**What it is good at: how far the price might move.** In a walk-forward test on about 3,400 minutes per market, the 95% range caught the one-minute price 96.0% of the time for gold, 95.2% for the dollar index and 94.6% for oil. By interval score, the ranges were 8% to 12% better than fixed-width ranges.
+
+**What it cannot do: say which way the price will go.** One-minute direction was right 52.0% to 52.6% of the time. That is just above the margin of error (about 1.8 points), but the price forecast was no more accurate than assuming no change, and the lean disappears at longer horizons. Bouncing between buy and sell prices could explain it. P(up) should not be read as a trading signal.
+
+**Speed.** Processing an update takes about 0.03 ms. A request to Yahoo takes about 20 to 80 ms. Yahoo's quotes for these three markets are about **10 minutes old**, so the data source limits freshness, not the code. The program forecasts across that delay and shows it on screen.
+
+**Next steps.**
+1. Use a real-time feed if minute-level freshness matters.
+2. Schedule the recorder. Yahoo only serves the last 7 days of minute bars, which is too little to test minute-level ideas well. Rerun the tests once a few weeks are saved.
+3. Keep GARCH-t as the core model. None of the alternatives tested beat it convincingly.
+
+## System diagram
+
+```mermaid
+flowchart LR
+    Y[Yahoo chart feed<br/>about 10 min delayed] -->|HTTPS, one kept-alive<br/>connection per symbol| F
+    subgraph W[Worker thread, one per symbol]
+        F[Fetch and parse<br/>feed.c] --> S[Minute returns<br/>gaps marked]
+        S --> U[Update GARCH state<br/>model.c]
+        U --> P[Forecast price, ranges, P up]
+        S -.->|at start, then every 30 min| R[Refit by maximum likelihood]
+        R -.->|new parameters| U
+    end
+    P --> T[(Latest rows)]
+    T --> D[Browser dashboard<br/>ui.c, ui.html]
+    T --> V[Terminal table<br/>main.c]
+    P -.->|when the bar arrives| C[Score past forecasts]
+    C -.-> T
+    Y -->|tsa record, once a day| K[(Minute bars on disk<br/>store.c)]
+    K --> B[Backtest and<br/>market tests]
+```
+
+Refits happen after a forecast is published, so the display never waits for one. The dashboard is served on `127.0.0.1`, so only this computer can open it.
+
+## Test results
+
+Measured 17 December 2026. Minute results cover 7 days, so treat them as indicative. Rerun them with `tsa backtest` and `python research/market_tests.py`; both include recorded bars, so the numbers will change as data builds up.
+
+| Question | Test | Result |
+|---|---|---|
+| Does the C model match Python? | Same daily data fitted in `arch` | Yes: AR terms agree to 4 decimals, other parameters closely |
+| Can minute direction be predicted? | Out-of-sample R², Diebold-Mariano | No significant gain in any market |
+| Does one market lead another? | Lagged cross-returns, robust errors | Not convincing: the strongest of 6 pairs is gold to dollar, t = -2.1 |
+| Is changing volatility real? | GARCH-t versus constant volatility, daily | Yes, in all three markets (t = 2.7 to 5.4) |
+| Do fat tails matter? | Student-t versus normal errors, daily | Better in all three, significant for the dollar index only |
+| Do GJR, EGARCH or HAR-type models help? | Same, daily | No significant gain; GJR and EGARCH were worse for oil |
+| Does a time-of-day adjustment help? | Hourly volatility factor, minute data | No significant gain yet, though the busiest hour is 3 to 12 times as volatile as the quietest |
+| Does MCMC change the forecast? | Bayesian GARCH-t versus maximum likelihood | Range width within 2% on full daily history |
+
+## Corrections to the notebook's backtest
+
+- It compares the one-day-ahead forecast (`values[0]`) with the change five rows later (`i + horizon`), so the two refer to different days.
+- The target is a one-day price change, not a five-day price. Gold's MAE of 12.59 is an error on daily changes.
+- There is no "no change" baseline, so the errors do not show whether the model adds anything. "Very accurate" for the dollar index mostly reflects how little it moves.
+- It models dollar changes, so gold's volatility rises with its price. That probably contributes to the persistence of 1.0000. The C version uses log returns.

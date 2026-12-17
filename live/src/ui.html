@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live market forecasts</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--page:#f9f9f9;--surface:#fff;--ink:#191919;--ink2:#666;--grid:#e7e7e7;--series:#257de0;--up:#0aac23;--down:#dc3c3d;--sel:#eef4fc}
+@media (prefers-color-scheme:dark){:root{--page:#0b0b0b;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;--series:#338ced;--sel:#1d2a39}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.app{display:grid;grid-template-columns:270px minmax(0,1fr);min-height:100vh}
+aside{border-right:1px solid var(--grid);background:var(--surface);padding:16px 12px}
+main{padding:24px 28px;max-width:1200px;width:100%}
+form{display:flex;gap:6px;margin:0 4px}
+input,button{font:inherit;color:inherit;border:1px solid var(--grid);border-radius:6px;background:var(--surface);padding:6px 10px}
+input{min-width:0;flex:1}
+button{cursor:pointer}
+button:hover{border-color:var(--ink2)}
+:focus-visible{outline:2px solid var(--series);outline-offset:1px}
+#msg{min-height:20px;margin:4px 4px 8px;font-size:13px;color:var(--ink2)}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;align-items:center;border-radius:6px}
+li.on{background:var(--sel)}
+li .pick{flex:1;min-width:0;display:grid;grid-template-columns:1fr auto;gap:0 8px;text-align:left;border:0;background:none;padding:8px}
+li .drop{border:0;background:none;color:var(--ink2);padding:6px 10px;opacity:0}
+li:hover .drop,li .drop:focus-visible{opacity:1}
+.sub{font-size:13px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.r{text-align:right}
+.ar{font-size:10px;margin-right:3px}.up{color:var(--up)}.down{color:var(--down)}
+h1{font-size:16px;font-weight:600;margin:0}
+.price{font-size:40px;font-weight:600;line-height:1.2}
+.say{font-size:18px;margin:14px 0 0;max-width:62ch}
+.bar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin:24px 0 6px}
+.seg button{border-radius:0;margin-left:-1px;font-size:13px;padding:4px 12px}
+.seg button:first-child{border-radius:6px 0 0 6px}.seg button:last-child{border-radius:0 6px 6px 0}
+.seg [aria-pressed=true]{background:var(--sel);font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px;color:var(--ink2)}
+.legend i{display:inline-block;width:18px;margin-right:6px;vertical-align:middle}
+#plot{position:relative;background:var(--surface);border:1px solid var(--grid);border-radius:8px;height:380px}
+#plot svg{display:block;width:100%;height:100%}
+svg text{font-size:12px;fill:var(--ink2)}
+#tip{position:absolute;top:10px;pointer-events:none;background:var(--surface);border:1px solid var(--grid);border-radius:6px;padding:7px 10px;font-size:13px;white-space:nowrap}
+#tip b{font-weight:600}
+table{border-collapse:collapse;margin-top:22px;width:100%;max-width:820px}
+th{font-weight:400;font-size:13px;color:var(--ink2)}
+th,td{text-align:right;padding:7px 10px;border-bottom:1px solid var(--grid)}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+.foot{font-size:13px;color:var(--ink2);margin-top:18px;max-width:78ch}
+[hidden]{display:none!important}
+@media (max-width:760px){.app{display:block}aside{border-right:0;border-bottom:1px solid var(--grid)}main{padding:18px 14px}#plot{height:300px}.tw{overflow-x:auto}li .drop{opacity:1}}
+</style>
+</head>
+<body>
+<div class="app">
+<aside>
+  <form id="add"><input id="sym" placeholder="Add a ticker" aria-label="Ticker" maxlength="20" autocomplete="off" spellcheck="false"><button>Add</button></form>
+  <div id="msg" role="status"></div>
+  <ul id="list"></ul>
+</aside>
+<main>
+  <div id="empty" class="say">Loading prices.</div>
+  <div id="view" hidden>
+    <h1 id="title"></h1>
+    <div class="price" id="price"></div>
+    <div id="delta"></div>
+    <p class="say" id="say"></p>
+    <div class="bar">
+      <div class="legend">
+        <span><i style="border-top:2px solid var(--series)"></i>Price</span>
+        <span class="fc"><i style="border-top:2px dashed var(--series)"></i>Forecast</span>
+        <span class="fc"><i style="height:12px;background:color-mix(in srgb,var(--series) 34%,transparent)"></i>80% range</span>
+        <span class="fc"><i style="height:12px;background:color-mix(in srgb,var(--series) 14%,transparent)"></i>95% range</span>
+      </div>
+      <div class="seg" id="span" role="group" aria-label="History shown">
+        <button data-m="30" aria-pressed="false">30 min</button><button data-m="60" aria-pressed="true">1 hour</button><button data-m="240" aria-pressed="false">4 hours</button>
+      </div>
+    </div>
+    <div id="plot"><svg id="svg" tabindex="0" role="img"></svg><div id="tip" hidden></div></div>
+    <div class="tw"><table id="table"><thead><tr><th>Close of</th><th>Forecast</th><th>80% range</th><th>95% range</th><th>Chance of a rise</th></tr></thead><tbody></tbody></table></div>
+    <p class="foot" id="score"></p>
+    <p class="foot">The ranges are the useful part. The chance of a rise is close to a coin flip and compares with the last completed minute. Research tool, not investment advice.</p>
+  </div>
+</main>
+</div>
+<script>
+const $ = id => document.getElementById(id), NS = 'http://www.w3.org/2000/svg';
+let sel = null, data = null, mins = 60, hover = null, busy = false, again = false;
+
+const dec = p => p < 10 ? 4 : p < 1000 ? 3 : 2;
+const num = (v, p) => v.toLocaleString('en-US', {minimumFractionDigits: dec(p), maximumFractionDigits: dec(p)});
+const hm = t => new Date(t * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+const age = s => s < 120 ? Math.max(0, s) + ' seconds' : s < 7200 ? Math.floor(s / 60) + ' minutes' : s < 172800 ? Math.floor(s / 3600) + ' hours' : Math.floor(s / 86400) + ' days';
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+function change(c) {
+  const e = el('span');
+  if (c) e.append(el('span', 'ar ' + (c > 0 ? 'up' : 'down'), c > 0 ? '▲' : '▼'));
+  e.append((c > 0 ? '+' : c < 0 ? '−' : '') + Math.abs(c).toFixed(2) + '%');
+  return e;
+}
+
+function drawList() {
+  const list = $('list'), focus = document.activeElement && document.activeElement.dataset.k;
+  list.replaceChildren(...data.rows.map(r => {
+    const li = el('li', r.symbol === sel ? 'on' : ''), b = el('button', 'pick'), x = el('button', 'drop', '×');
+    b.dataset.k = 'p' + r.symbol;
+    x.dataset.k = 'x' + r.symbol;
+    if (r.symbol === sel) b.setAttribute('aria-current', 'true');
+    b.append(el('span', '', r.symbol), el('span', 'r', r.ready ? num(r.price, r.price) : ''), el('span', 'sub', r.name || r.status || 'Loading'));
+    const d = el('span', 'sub r');
+    if (r.ready) d.append(change(r.change));
+    b.append(d);
+    b.onclick = () => { sel = r.symbol; hover = null; poll(); };
+    x.setAttribute('aria-label', 'Remove ' + r.symbol);
+    x.title = 'Remove';
+    x.onclick = () => post('remove', r.symbol);
+    li.append(b, x);
+    return li;
+  }));
+  const f = focus && [...list.querySelectorAll('button')].find(b => b.dataset.k === focus);
+  if (f) f.focus();
+}
+
+function draw() {
+  drawList();
+  const r = data.rows.find(r => r.symbol === sel);
+  $('view').hidden = !r || !r.ready;
+  $('empty').hidden = !!(r && r.ready);
+  if (!r) { $('empty').textContent = 'Add a ticker to see its forecast. For example AAPL, ^GSPC or GC=F.'; return; }
+  if (!r.ready) { $('empty').textContent = r.status ? r.symbol + ': ' + r.status + '.' : 'Loading ' + r.symbol + '.'; return; }
+  const p = r.price;
+  document.title = r.symbol + ' ' + num(p, p);
+  $('title').textContent = r.name ? r.name + ' (' + r.symbol + ')' : r.symbol;
+  $('price').textContent = num(p, p);
+  $('delta').replaceChildren(change(r.change), ' on the day. ', el('span', 'sub', 'Quote is ' + age(data.now - r.time) + ' old.'));
+  let say = 'No forecast yet.';
+  if (r.fc) say = 'By ' + hm(r.target) + ' the price should be between ' + num(r.fc[3], p) + ' and ' + num(r.fc[4], p) + ', with 95% confidence.' + (r.status ? ' Updates are paused: ' + r.status + '.' : '');
+  else if (r.status === 'market closed') say = 'The market is closed, so there is no forecast. The chart shows the last session.';
+  else if (r.status) say = 'No forecast: ' + r.status + '.';
+  $('say').textContent = say;
+  $('table').hidden = !r.fc;
+  for (const e of document.querySelectorAll('.fc')) e.hidden = !r.fc;
+  if (r.fc) $('table').tBodies[0].replaceChildren(...[[r.target, r.fc], [r.target + 900, r.later]].map(([t, f]) => {
+    const tr = el('tr');
+    tr.append(el('td', '', hm(t)), el('td', '', num(f[0], p)), el('td', '', num(f[1], p) + ' to ' + num(f[2], p)),
+      el('td', '', num(f[3], p) + ' to ' + num(f[4], p)), el('td', '', Math.round(f[5] * 100) + '%'));
+    return tr;
+  }));
+  $('score').textContent = (r.scored ? 'Since you opened this, ' + r.in95 + ' of ' + r.scored + ' closes landed in the 95% range and ' + r.in80 + ' in the 80% range. Forecasts overlap, so one sharp move can cause several misses in a row. '
+    : r.fc ? 'Forecasts are scored here once the actual prices arrive. ' : '')
+    + 'Last update: ' + Math.round(r.net) + ' ms to fetch, ' + (r.calc / 1000).toFixed(2) + ' ms to compute.';
+  chart(r);
+}
+
+function chart(r) {
+  const svg = $('svg'), tip = $('tip'), W = svg.clientWidth, H = svg.clientHeight, L = 14, R = 78, T = 26, B = 30;
+  if (!r.hist || !r.hist.length || W < 50) { svg.replaceChildren(); tip.hidden = true; return; }
+  const last = r.hist[r.hist.length - 1], t0 = last[0] - mins * 60;
+  const h = r.hist.filter(d => d[0] >= t0), fan = r.fan.map((f, i) => [last[0] + 60 * (i + 1), ...f]);
+  const t1 = fan.length ? fan[fan.length - 1][0] : last[0];
+  let lo = Math.min(...h.map(d => d[1]), ...fan.map(f => f[4])), hi = Math.max(...h.map(d => d[1]), ...fan.map(f => f[5]));
+  const pad = (hi - lo) * .06 || hi * .001;
+  lo -= pad; hi += pad;
+  const x = t => L + (t - t0) / (t1 - t0) * (W - L - R), y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  const out = [], add = (tag, a, text) => {
+    const e = document.createElementNS(NS, tag);
+    for (const k in a) e.setAttribute(k, a[k]);
+    if (text != null) e.textContent = text;
+    out.push(e);
+  };
+  const raw = (hi - lo) / 5, mag = 10 ** Math.floor(Math.log10(raw)), mult = [1, 2, 2.5, 5, 10].find(s => s * mag >= raw), step = mult * mag;
+  const dp = Math.max(0, Math.min(6, Math.round(-Math.log10(mag)) + (mult === 2.5 ? 1 : mult === 10 ? -1 : 0)));
+  for (let i = Math.ceil(lo / step); i * step <= hi; i++) {
+    add('line', {x1: L, x2: W - R, y1: y(i * step), y2: y(i * step), stroke: 'var(--grid)'});
+    add('text', {x: W - R + 10, y: y(i * step) + 4}, (i * step).toLocaleString('en-US', {minimumFractionDigits: dp, maximumFractionDigits: dp}));
+  }
+  const every = [5, 10, 15, 30, 60, 120].map(m => m * 60).find(s => (t1 - t0) / s <= Math.max(2, (W - L - R) / 80)) || 7200;
+  for (let t = Math.ceil(t0 / every) * every; t <= t1; t += every)
+    if (x(t) > 34 && x(t) < W - R - 6) add('text', {x: x(t), y: H - 9, 'text-anchor': 'middle'}, hm(t));
+  if (fan.length) {
+    const f = [[last[0], ...Array(5).fill(last[1])], ...fan];
+    const band = (a, b) => 'M' + f.map(d => x(d[0]) + ',' + y(d[b])).join('L') + 'L' + f.slice().reverse().map(d => x(d[0]) + ',' + y(d[a])).join('L') + 'Z';
+    add('path', {d: band(4, 5), fill: 'var(--series)', opacity: .14});
+    add('path', {d: band(2, 3), fill: 'var(--series)', opacity: .24});
+    add('path', {d: 'M' + f.map(d => x(d[0]) + ',' + y(d[1])).join('L'), fill: 'none', stroke: 'var(--series)', 'stroke-width': 2, 'stroke-dasharray': '5 4'});
+    if (data.now > t0 && data.now < t1) {
+      add('line', {x1: x(data.now), x2: x(data.now), y1: T - 6, y2: H - B, stroke: 'var(--ink2)'});
+      add('text', {x: x(data.now), y: T - 11, 'text-anchor': 'middle'}, 'Now');
+    }
+  }
+  add('path', {d: h.map((d, i) => (i && d[0] - h[i - 1][0] <= 300 ? 'L' : 'M') + x(d[0]) + ',' + y(d[1])).join(''), fill: 'none', stroke: 'var(--series)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round'});
+  const dot = d => add('circle', {cx: x(d[0]), cy: y(d[1]), r: 4.5, fill: 'var(--series)', stroke: 'var(--surface)', 'stroke-width': 2});
+  dot(last);
+  const pts = [...h, ...fan];
+  const hit = hover == null ? null : pts.reduce((a, b) => Math.abs(b[0] - hover) < Math.abs(a[0] - hover) ? b : a);
+  tip.hidden = !hit;
+  if (hit) {
+    add('line', {x1: x(hit[0]), x2: x(hit[0]), y1: T, y2: H - B, stroke: 'var(--ink2)', opacity: .6});
+    dot(hit);
+    const p = r.price, line = (v, k) => { const d = el('div'); d.append(el('b', '', v), ' ' + k); return d; };
+    tip.replaceChildren(el('div', 'sub', hm(hit[0])), line(num(hit[1], p), hit.length > 2 ? 'forecast' : 'price'));
+    if (hit.length > 2) tip.append(line(num(hit[2], p) + ' to ' + num(hit[3], p), '80% range'), line(num(hit[4], p) + ' to ' + num(hit[5], p), '95% range'));
+    const w = tip.offsetWidth, cx = x(hit[0]);
+    tip.style.left = Math.max(4, cx + 14 + w > W ? cx - 14 - w : cx + 14) + 'px';
+  }
+  svg.setAttribute('aria-label', r.symbol + ' price, last ' + mins + ' minutes' + (fan.length ? ', with forecast ranges to ' + hm(t1) : '') + '. Use the left and right arrow keys to read values.');
+  svg.replaceChildren(...out);
+  svg.onpointermove = e => { hover = t0 + (e.clientX - svg.getBoundingClientRect().left - L) / (W - L - R) * (t1 - t0); chart(r); };
+  svg.onpointerleave = svg.onblur = () => { hover = null; chart(r); };
+  svg.onkeydown = e => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const i = hit ? pts.indexOf(hit) + (e.key === 'ArrowLeft' ? -1 : 1) : h.length - 1;
+    hover = pts[Math.max(0, Math.min(pts.length - 1, i))][0];
+    chart(r);
+  };
+}
+
+function offline() { $('msg').textContent = 'Not connected. Is tsa still running?'; $('msg').dataset.off = 1; }
+
+async function poll() {
+  if (busy) { again = true; return; }
+  busy = true;
+  try {
+    const res = await fetch('/api/state?symbol=' + encodeURIComponent(sel || ''), {signal: AbortSignal.timeout(4000)});
+    data = await res.json();
+    if (!data.rows.some(r => r.symbol === sel)) { sel = data.rows.length ? data.rows[0].symbol : null; if (sel) again = true; }
+    if ($('msg').dataset.off) { $('msg').textContent = ''; delete $('msg').dataset.off; }
+  } catch (e) { offline(); busy = again = false; return; }
+  busy = false;
+  if (again) { again = false; poll(); } else draw();
+}
+async function post(what, sym) {
+  try {
+    const res = await fetch('/api/' + what + '?symbol=' + encodeURIComponent(sym), {method: 'POST', headers: {'X-TSA': '1'}});
+    $('msg').textContent = res.ok ? '' : await res.text();
+    if (what === 'remove') poll();
+    return res.ok;
+  } catch (e) { offline(); return false; }
+}
+$('add').onsubmit = async e => {
+  e.preventDefault();
+  const s = $('sym').value.trim().toUpperCase();
+  if (!s) { $('msg').textContent = 'Type a ticker first.'; return; }
+  if (await post('add', s)) { sel = s; hover = null; $('sym').value = ''; poll(); }
+};
+$('span').onclick = e => {
+  if (!e.target.dataset.m) return;
+  mins = +e.target.dataset.m;
+  for (const b of $('span').children) b.setAttribute('aria-pressed', b === e.target);
+  if (data) draw();
+};
+addEventListener('resize', () => data && draw());
+poll();
+setInterval(poll, 2000);
+</script>
+</body>
+</html>
