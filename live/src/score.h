@@ -1,0 +1,58 @@
+/* The track record: forecasts written to disk before their outcome exists, scored later.
+ * The log is append-only. Scores are always worked out from it, never stored in it. */
+#ifndef SCORE_H
+#define SCORE_H
+
+#define LOG_SLOT   900      /* at most one set of forecasts per quarter hour */
+#define NKIND      3
+#define CARD_DAYS  10
+
+/* Minutes after the end of the current minute. */
+extern const int KIND_MIN[NKIND];
+
+typedef struct {
+    long long made, data_to, target;    /* unix seconds; data_to: newest price known when made */
+    int    kind;                        /* one of KIND_MIN */
+    char   model[24];
+    double last;                        /* price at data_to */
+    double price, lo80, hi80, lo95, hi95, p_up;
+    double fix_lo, fix_hi;              /* 95% range of the fixed-width baseline */
+} Entry;
+
+/* Returns the number of entries, 0 if there is no log yet, -1 if it cannot be read.
+ * Damaged lines are skipped and counted in *bad. The caller frees *out. */
+int log_load(const char *path, Entry **out, int *bad);
+
+/* Appends one set. Returns 1 if written, 0 if this quarter hour is already logged, -1 on
+ * failure. Refuses entries whose target is not in the future of the time they were made. */
+int log_append(const char *path, const Entry *e, int n);
+
+enum { V_EARLY, V_GOOD, V_NARROW, V_WIDE };
+
+typedef struct {
+    int n, in80, in95;
+    int pending, noprice;       /* outcome not known yet; no trade in the target minute */
+    int verdict;
+    double err, err_naive;      /* sums of absolute error, basis points */
+    double width, width_fix;    /* sums of 95% interval scores */
+    double overlap;
+} KindScore;
+
+typedef struct { long long day; int n[NKIND], in80[NKIND], in95[NKIND]; } DayScore;
+
+typedef struct {
+    long long first_made, last_made;
+    int sets, bad, ndays;
+    KindScore k[NKIND];
+    DayScore day[CARD_DAYS];    /* newest first */
+} Card;
+
+/* price_at gives the close at a time, or 0 if no price was traded in that minute.
+ * known_to is the newest time for which prices are known. */
+void score_card(const Entry *e, int n, double (*price_at)(const void *, long long),
+                const void *ctx, long long known_to, Card *card);
+
+/* Penalises both wide ranges and misses, so neither can be gamed. Lower is better. */
+double interval_score(double y, double lo, double hi);
+const char *verdict_text(int v);
+#endif

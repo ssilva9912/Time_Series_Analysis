@@ -2,7 +2,7 @@
 
 ## Executive summary
 
-**What it is.** A small C program with a browser dashboard that shows live prices for gold, the US dollar index, oil or any Yahoo ticker, with a forecast for the current minute and 15 minutes later. It can also save every minute bar to disk. It runs the notebook's model, AR(1)-GARCH(1,1) with Student-t errors, on one-minute returns.
+**What it is.** A small C program with a browser dashboard that shows live prices for gold, the US dollar index, oil or any Yahoo ticker, with a forecast for the current minute and 15 minutes later. It can also save every minute bar to disk and keep a track record of its own forecasts. It runs the notebook's model, AR(1)-GARCH(1,1) with Student-t errors, on one-minute returns.
 
 **What it is good at: how far the price might move.** In a walk-forward test on about 3,400 minutes per market, the 95% range caught the one-minute price 96.0% of the time for gold, 95.2% for the dollar index and 94.6% for oil. By interval score, the ranges were 8% to 12% better than fixed-width ranges.
 
@@ -12,7 +12,7 @@
 
 **Next steps.**
 1. Use a real-time feed if minute-level freshness matters.
-2. Schedule the recorder. Yahoo only serves the last 7 days of minute bars, which is too little to test minute-level ideas well. Rerun the tests once a few weeks are saved.
+2. Let the recorder and the forecast log build up. Yahoo only serves the last 7 days of minute bars, which is too little to test minute-level ideas well. Rerun the tests once a few weeks are saved.
 3. Keep GARCH-t as the core model. None of the alternatives tested beat it convincingly.
 
 ## System diagram
@@ -34,6 +34,10 @@ flowchart LR
     C -.-> T
     Y -->|tsa record, once a day| K[(Minute bars on disk<br/>store.c)]
     K --> B[Backtest and<br/>market tests]
+    Y -->|tsa log, every 15 min| L[(Forecast log<br/>score.c)]
+    L --> G[Score against<br/>what happened]
+    K --> G
+    G --> D
 ```
 
 Refits happen after a forecast is published, so the display never waits for one. The dashboard is served on `127.0.0.1`, so only this computer can open it.
@@ -52,6 +56,12 @@ Measured 17 December 2026. Minute results cover 7 days, so treat them as indicat
 | Do GJR, EGARCH or HAR-type models help? | Same, daily | No significant gain; GJR and EGARCH were worse for oil |
 | Does a time-of-day adjustment help? | Hourly volatility factor, minute data | No significant gain yet, though the busiest hour is 3 to 12 times as volatile as the quietest |
 | Does MCMC change the forecast? | Bayesian GARCH-t versus maximum likelihood | Range width within 2% on full daily history |
+
+## Track record
+
+A backtest can be tuned until it looks good. The forecast log cannot: each forecast is saved before its outcome exists, at most once per quarter hour, and is scored later against recorded prices. The dashboard shows how often prices landed in the 80% and 95% ranges, by day and by how far ahead the forecast was, with a verdict once there is enough evidence.
+
+Every change is built and tested on GitHub, including a check that the C model still matches Python's `arch`.
 
 ## Corrections to the notebook's backtest
 

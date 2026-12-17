@@ -20,6 +20,8 @@ live\build\tsa.exe AAPL MSFT ^GSPC          dashboard for other Yahoo tickers
 live\build\tsa.exe watch GC=F               live table in the terminal
 live\build\tsa.exe once GC=F                print the table once and exit
 live\build\tsa.exe record GC=F              save new minute bars and exit
+live\build\tsa.exe log GC=F                  write down one set of forecasts and exit
+live\build\tsa.exe score GC=F                check logged forecasts against what happened
 live\build\tsa.exe backtest GC=F            walk-forward test on recorded bars plus the last 7 days
 live\build\tsa.exe bench GC=F               measure latency
 ```
@@ -30,13 +32,29 @@ The dashboard opens at `http://127.0.0.1:8710/` and stops with Ctrl+C in the ter
 
 `tsa record` saves open, high, low, close and volume to `live\data\<ticker>_1m.csv`. Times are the start of each minute in UTC seconds. Yahoo keeps 7 days, and each run fills in whatever earlier runs missed, so once a day is enough.
 
-To run it daily, first keep the repository in a permanent folder, because the task points at that copy:
+## Keep a track record
+
+`tsa log` saves forecasts for the current minute, 15 minutes later and 60 minutes later to `live\data\<ticker>_forecasts.csv`, before their outcomes exist. It writes at most one set per quarter hour, so extra runs cannot tilt the record. `tsa score` and the dashboard work out the results from that file.
+
+- A set includes a fixed-width range for comparison and the model's name (`garch-t-1`).
+- If no trade happened in the target minute, the forecast is counted as "no price" and not scored.
+- A verdict needs about 100 independent forecasts. Forecasts that overlap in time count as fewer.
+- There are gaps when the PC is off, and they cannot be filled in later.
+- The file is on your PC, so others have to trust that it was not edited. Publishing it regularly would fix that.
+
+## Schedule both
+
+This saves bars once a day and logs forecasts every 15 minutes, with no window. First keep the repository in a permanent folder, because the jobs point at that copy:
 
 ```
 powershell -ExecutionPolicy Bypass -File live\schedule.ps1
 powershell -ExecutionPolicy Bypass -File live\schedule.ps1 -Symbols "GC=F,AAPL" -At 18:00
 powershell -ExecutionPolicy Bypass -File live\schedule.ps1 -Remove
 ```
+
+Messages go to `live\data\tsa.log`.
+
+About the saved bars:
 
 - Bars are saved 20 minutes after they close, once the delayed feed has settled.
 - Saved bars are never changed. A note is printed if Yahoo's closes later differ, which can happen when a futures contract rolls over.

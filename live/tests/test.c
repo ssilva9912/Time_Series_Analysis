@@ -5,6 +5,7 @@
 #include <string.h>
 #include "../src/feed.h"
 #include "../src/model.h"
+#include "../src/score.h"
 #include "../src/store.h"
 
 static int fails;
@@ -25,6 +26,19 @@ static int fit_file(const char *path)
     if (!model_fit(r, gap, n, &p)) return 1;
     printf("%.6g %.6g %.6g %.6g %.6g %.6g %.4f\n", p.mu, p.phi, p.omega, p.alpha, p.beta, p.nu, p.loglik);
     return 0;
+}
+
+/* Outcomes for the scoring test: 100 at most times, 110 at t = 5000, no trade at t = 6000 */
+static double fake_price(const void *ctx, long long t)
+{
+    (void)ctx;
+    return t == 5000 ? 110 : t == 6000 ? 0 : 100;
+}
+
+static Entry entry(long long made, long long target, int kind)
+{
+    Entry e = { made, made - 60, target, kind, "m", 100, 100, 99, 101, 98, 102, 0.5, 95, 105 };
+    return e;
 }
 
 static double uniform(void) { return (rand() + 0.5) / (RAND_MAX + 1.0); }
@@ -127,6 +141,48 @@ int main(int argc, char **argv)
     CHECK(fread(tail, 1, 9, f2) == 9 && !strcmp(tail, "300,5,5,5"));  /* left untouched */
     fclose(f2);
     remove(path);
+
+    /* Forecast log: one set per quarter hour, survives a torn line, never backdated */
+    const char *lp = "build\\log_test.csv";
+    Entry *le, one = entry(900, 960, 0), two = entry(1800, 1860, 0), late = entry(2700, 2700, 0);
+    int bad;
+    remove(lp);
+    CHECK(log_load(lp, &le, &bad) == 0);
+    CHECK(log_append(lp, &one, 1) == 1);
+    one.made = 1700;
+    one.target = 1760;
+    CHECK(log_append(lp, &one, 1) == 0);
+    CHECK(log_append(lp, &late, 1) == -1);              /* target already reached */
+    f2 = fopen(lp, "a");
+    fprintf(f2, "1790,1700,18");
+    fclose(f2);
+    CHECK(log_append(lp, &two, 1) == 1);
+    CHECK(log_load(lp, &le, &bad) == 2 && bad == 1);
+    CHECK(le[0].made == 900 && le[1].made == 1800 && le[1].hi95 == 102 && !strcmp(le[1].model, "m"));
+    free(le);
+    remove(lp);
+
+    /* Scoring: hit, miss, no trade, not known yet */
+    Entry se[4] = { entry(3000, 4000, 0), entry(4000, 5000, 0), entry(5000, 6000, 0), entry(8000, 9000, 0) };
+    Card card = {0};
+    score_card(se, 4, fake_price, NULL, 7000, &card);
+    CHECK(card.sets == 4 && card.k[0].n == 2 && card.k[0].in80 == 1 && card.k[0].in95 == 1);
+    CHECK(card.k[0].noprice == 1 && card.k[0].pending == 1 && card.k[0].verdict == V_EARLY);
+    NEAR(card.k[0].err_naive, 1e4 * log(1.1), 1e-6);
+    CHECK(card.k[0].width > card.k[0].width_fix);      /* the miss costs the narrower range more */
+
+    /* Verdicts: perfect record is too wide, 80% is too narrow, 95% is on target */
+    static Entry many[1000];
+    static const int hits[3] = { 1000, 800, 950 }, want[3] = { V_WIDE, V_NARROW, V_GOOD };
+    for (int v = 0; v < 3; v++) {
+        for (int i = 0; i < 1000; i++) {
+            many[i] = entry(10000 + i * 900LL, 10060 + i * 900LL, 0);
+            if (i >= hits[v]) many[i].lo95 = many[i].lo80 = 100.5;
+        }
+        score_card(many, 1000, fake_price, NULL, 1LL << 40, &card);
+        CHECK(card.k[0].in95 == hits[v] && card.k[0].verdict == want[v]);
+    }
+    CHECK(card.ndays == CARD_DAYS && card.day[0].day > card.day[1].day);
 
     puts(fails ? "FAILED" : "all tests passed");
     return fails != 0;

@@ -46,7 +46,10 @@ svg text{font-size:12px;fill:var(--ink2)}
 table{border-collapse:collapse;margin-top:22px;width:100%;max-width:820px}
 th{font-weight:400;font-size:13px;color:var(--ink2)}
 th,td{text-align:right;padding:7px 10px;border-bottom:1px solid var(--grid)}
+td{white-space:nowrap}
 th:first-child,td:first-child{text-align:left;padding-left:0}
+h2{font-size:18px;font-weight:600;margin:36px 0 0}
+h2+.foot{margin-top:4px}
 .foot{font-size:13px;color:var(--ink2);margin-top:18px;max-width:78ch}
 [hidden]{display:none!important}
 @media (max-width:760px){.app{display:block}aside{border-right:0;border-bottom:1px solid var(--grid)}main{padding:18px 14px}#plot{height:300px}.tw{overflow-x:auto}li .drop{opacity:1}}
@@ -80,6 +83,13 @@ th:first-child,td:first-child{text-align:left;padding-left:0}
     <div id="plot"><svg id="svg" tabindex="0" role="img"></svg><div id="tip" hidden></div></div>
     <div class="tw"><table id="table"><thead><tr><th>Close of</th><th>Forecast</th><th>80% range</th><th>95% range</th><th>Chance of a rise</th></tr></thead><tbody></tbody></table></div>
     <p class="foot" id="score"></p>
+    <section id="track">
+      <h2>Track record</h2>
+      <p class="foot" id="trackNote"></p>
+      <div class="tw"><table id="kinds"><thead><tr><th>Forecast for</th><th>Scored</th><th>In 80% range</th><th>In 95% range</th><th>Verdict</th><th>Range quality</th><th>Price error</th></tr></thead><tbody></tbody></table></div>
+      <p class="foot" id="trackHelp">Range quality compares with ranges of a fixed width, and price error compares with assuming no change.</p>
+      <div class="tw"><table id="days"><thead><tr><th>Day</th><th>This minute: scored</th><th>In 95% range</th><th>15 min later: scored</th><th>In 95% range</th><th>60 min later: scored</th><th>In 95% range</th></tr></thead><tbody></tbody></table></div>
+    </section>
     <p class="foot">The ranges are the useful part. The chance of a rise is close to a coin flip and compares with the last completed minute. Research tool, not investment advice.</p>
   </div>
 </main>
@@ -152,10 +162,32 @@ function draw() {
       el('td', '', num(f[3], p) + ' to ' + num(f[4], p)), el('td', '', Math.round(f[5] * 100) + '%'));
     return tr;
   }));
-  $('score').textContent = (r.scored ? 'Since you opened this, ' + r.in95 + ' of ' + r.scored + ' closes landed in the 95% range and ' + r.in80 + ' in the 80% range. Forecasts overlap, so one sharp move can cause several misses in a row. '
+  track(r);
+  $('score').textContent = (r.card && r.card.sets ? '' : r.scored ? 'Since you opened this, ' + r.in95 + ' of ' + r.scored + ' closes landed in the 95% range and ' + r.in80 + ' in the 80% range. Forecasts overlap, so one sharp move can cause several misses in a row. '
     : r.fc ? 'Forecasts are scored here once the actual prices arrive. ' : '')
     + 'Last update: ' + Math.round(r.net) + ' ms to fetch, ' + (r.calc / 1000).toFixed(2) + ' ms to compute.';
   chart(r);
+}
+
+const pct = (a, n) => n ? (100 * a / n).toFixed(1) + '%' : '\u2013';
+const VERDICT = ['Too early to judge', 'On target', 'Ranges too narrow', 'Ranges too wide'];
+const NAMES = {0: 'This minute', 15: '15 min later', 60: '60 min later'};
+function cells(list) { const tr = el('tr'); tr.append(...list.map(t => el('td', '', t))); return tr; }
+function track(r) {
+  const c = r.card, any = c && c.sets, scored = any && c.kinds.some(k => k.n);
+  $('kinds').hidden = !any;
+  $('days').hidden = $('trackHelp').hidden = !scored;
+  if (!any) { $('trackNote').textContent = 'No forecasts have been logged for ' + r.symbol + ' yet. Schedule the logger to start a track record.'; return; }
+  const since = new Date(c.first * 1000).toLocaleDateString([], {day: 'numeric', month: 'long', year: 'numeric'}), quiet = data.now - c.last;
+  let note = c.sets.toLocaleString('en-US') + (c.sets === 1 ? ' set' : ' sets') + ' of forecasts logged since ' + since + ', each saved before its outcome was known. Last one ' + age(quiet) + ' ago.';
+  if (r.fc && quiet > 2400) note += ' The market is open, so the logger may have stopped.';
+  if (c.bad) note += ' ' + c.bad + ' damaged ' + (c.bad === 1 ? 'line was' : 'lines were') + ' skipped.';
+  $('trackNote').textContent = note;
+  const better = (v, a, b) => Math.abs(v) < .0005 ? 'Same' : (100 * Math.abs(v)).toFixed(1) + '% ' + (v > 0 ? a : b);
+  $('kinds').tBodies[0].replaceChildren(...c.kinds.map(k => cells([NAMES[k.min], k.n.toLocaleString('en-US'), pct(k.in80, k.n), pct(k.in95, k.n), VERDICT[k.verdict],
+    k.n ? better(k.skill, 'better', 'worse') : '\u2013', k.n ? better(k.err, 'worse', 'better') : '\u2013'])));
+  $('days').tBodies[0].replaceChildren(...c.days.map(d => cells([new Date(d.day * 1000).toLocaleDateString([], {weekday: 'short', day: 'numeric', month: 'short'}),
+    ...d.k.flatMap(k => [k[0], pct(k[2], k[0])])])));
 }
 
 function chart(r) {
