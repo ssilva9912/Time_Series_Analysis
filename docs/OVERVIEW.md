@@ -65,7 +65,10 @@ Every change is built and tested on GitHub, including a check that the C model s
 
 ## Corrections to the notebook's backtest
 
-- It compares the one-day-ahead forecast (`values[0]`) with the change five rows later (`i + horizon`), so the two refer to different days.
-- The target is a one-day price change, not a five-day price. Gold's MAE of 12.59 is an error on daily changes.
-- There is no "no change" baseline, so the errors do not show whether the model adds anything. "Very accurate" for the dollar index mostly reflects how little it moves.
-- It models dollar changes, so gold's volatility rises with its price. That probably contributes to the persistence of 1.0000. The C version uses log returns.
+Fixed on 17 December 2026. The original version had three problems:
+
+- **Wrong day.** It compared the one-day-ahead forecast with the change five rows later. Forecasts 1 and 5 days ahead are now each compared with the right day.
+- **No baseline.** The errors did not show whether the model added anything. Against "no change", it adds nothing useful. The dollar index was called "very accurate", but its errors are small because it moves little.
+- **Ranges were not checked.** The 95% range catches 93.5% to 95.2% of outcomes.
+
+One difference remains: the notebook models dollar changes, so gold's volatility rises with its price, which probably contributes to its persistence of 1.0000. The C version uses log returns.

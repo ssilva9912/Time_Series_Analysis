@@ -48,7 +48,7 @@ pip install pandas numpy matplotlib seaborn scipy scikit-learn streamlit statsmo
 jupyter notebook Time_Series_Analysis.ipynb
 ```
 
-It downloads the latest prices from Yahoo Finance, so results will differ slightly from those shown here.
+It downloads daily prices from January 2015 to 2 July 2025 from Yahoo Finance. Change `END` near the top to use newer data. Yahoo sometimes revises old prices, so results can differ slightly.
 
 ---
 
@@ -65,7 +65,7 @@ The notebook extends foundational econometrics (AR, MA, ARIMA, ARCH) into VAR an
 | `CL=F` | Crude Oil Futures (daily close) |
 
 - **Source:** Yahoo Finance via `yfinance`
-- **Start date:** January 1, 2015
+- **Period:** January 1, 2015 to July 2, 2025
 - Negative oil values are dropped (artifact of the 2020 negative price event)
 
 ---
@@ -121,7 +121,15 @@ $$\sigma_t^2 = \omega + \alpha_1 \varepsilon_{t-1}^2 + \beta_1 \sigma_{t-1}^2$$
 
 Outputs include parameter estimates, AIC scores, ACF/PACF of squared residuals, a backtest, and 5-day price and volatility forecasts.
 
-> **Known issue:** the notebook's backtest compares each one-day-ahead forecast with the change five rows later, and has no "no change" baseline, so its error figures should not be relied on. The [overview](docs/OVERVIEW.md#corrections-to-the-notebooks-backtest) explains this, and the live system uses a corrected approach.
+The walk-forward backtest compares 2,137 forecasts per market with simply assuming no change:
+
+| Asset | Model error, 1 day | No-change error, 1 day | Model error, 5 days | No-change error, 5 days | 95% range caught (1 / 5 days) |
+|---|---|---|---|---|---|
+| Gold | 12.68 | 12.71 | 28.87 | 29.02 | 93.5% / 93.9% |
+| USD Index | 0.315 | 0.315 | 0.699 | 0.696 | 95.0% / 95.2% |
+| Oil | 1.142 | 1.144 | 2.554 | 2.563 | 94.2% / 93.8% |
+
+Errors are mean absolute errors in price units. The price forecast adds nothing useful over "no change"; the ranges are the useful part.
 
 ---
 
