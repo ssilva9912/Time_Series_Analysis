@@ -11,6 +11,7 @@ This project forecasts how far **gold**, the **US dollar index** and **oil** pri
 - **Volatility can be forecast.** In a walk-forward test on about 3,400 minutes per market, the 95% range caught the one-minute price 94.6% to 96.0% of the time.
 - **Direction mostly cannot.** One-minute direction was right about 52% of the time, and the price forecast was no more accurate than assuming no change.
 - **Simple held up.** GARCH with Student-t errors clearly beat constant volatility on daily data. GJR-GARCH, EGARCH and a HAR-type model gave no significant gain, and MCMC changed the forecast ranges by 2% or less on the full history.
+- **New information helps more than new models.** Adding the volatility implied by options prices clearly improved the next-day range for gold and oil. Fed decisions and jobs reports make gold and the dollar index far more volatile in the hour they come out.
 - **Data matters more than code speed.** An update takes about 0.03 ms to compute, but Yahoo's quotes for these markets are about 10 minutes old.
 
 The minute results cover only 7 days, so treat them as indicative. The [overview](docs/OVERVIEW.md) has the executive summary, system diagram and full results.
@@ -22,6 +23,7 @@ The minute results cover only 7 days, so treat them as indicative. The [overview
 | [`Time_Series_Analysis.ipynb`](Time_Series_Analysis.ipynb) | The original research: stationarity tests, VAR and GARCH on daily prices since 2015 |
 | [`live/`](live/README.md) | The live system in C: dashboard, data recorder, forecast log, backtest and tests |
 | [`research/market_tests.py`](research/market_tests.py) | Out-of-sample comparisons of volatility models, direction tests and an MCMC check |
+| [`research/new_information.py`](research/new_information.py) | Tests of options prices and scheduled releases |
 | [`docs/OVERVIEW.md`](docs/OVERVIEW.md) | Executive summary, system diagram and results |
 
 ## Run the live system
@@ -39,6 +41,8 @@ The dashboard opens in your browser. The [usage guide](live/README.md) covers ot
 
 - **Walk-forward backtest:** every forecast uses only data available at the time, and is compared with two simple rivals: no change in price, and ranges of a fixed width.
 - **Forecast log:** forecasts are written down before their outcome exists, at most once per quarter hour, and scored later. Verdicts wait for about 100 independent forecasts.
+- **Model competition:** three rival models forecast at the same moments, and live results show whether any beats the main one.
+- **Public record:** GitHub also logs forecasts on a schedule to the `track-record` branch, where commit times show when each was made.
 - **Automatic tests:** GitHub builds every change and checks that the C model matches Python's `arch` package.
 
 ## Run the notebook

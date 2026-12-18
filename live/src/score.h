@@ -48,9 +48,30 @@ typedef struct {
 } Card;
 
 /* price_at gives the close at a time, or 0 if no price was traded in that minute.
- * known_to is the newest time for which prices are known. */
-void score_card(const Entry *e, int n, double (*price_at)(const void *, long long),
+ * known_to is the newest time for which prices are known. Only the named model is scored. */
+void score_card(const Entry *e, int n, const char *model, double (*price_at)(const void *, long long),
                 const void *ctx, long long known_to, Card *card);
+
+/* A rival against the main model, on the forecasts both made at the same moment. */
+enum { D_EARLY, D_EVEN, D_BETTER, D_WORSE };
+typedef struct {
+    int n, in95, verdict;
+    double gain;                /* how much lower the rival's interval score is, as a fraction */
+    double t;                   /* its t-statistic, allowing for overlapping forecasts */
+} Duel;
+int duel(const Entry *e, int n, const char *main_model, const char *rival,
+         double (*price_at)(const void *, long long), const void *ctx, long long known_to, Duel out[NKIND]);
+
+/* The latest move since `since` that went far outside the 95% range of a logged forecast. */
+#define ALERT_RATIO 2.0         /* times the distance from the forecast to the edge of the range */
+typedef struct {
+    long long from, target;
+    int    kind;
+    double last, price;         /* price when forecast, and what happened */
+    double ratio;               /* 1 = exactly at the edge; 0 = nothing found */
+} Surprise;
+void find_surprise(const Entry *e, int n, const char *model, double (*price_at)(const void *, long long),
+                   const void *ctx, long long since, Surprise *out);
 
 /* Penalises both wide ranges and misses, so neither can be gamed. Lower is better. */
 double interval_score(double y, double lo, double hi);

@@ -3,8 +3,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../src/events.h"
 #include "../src/feed.h"
 #include "../src/model.h"
+#include "../src/outlook.h"
+#include "../src/rivals.h"
 #include "../src/score.h"
 #include "../src/store.h"
 
@@ -165,7 +168,7 @@ int main(int argc, char **argv)
     /* Scoring: hit, miss, no trade, not known yet */
     Entry se[4] = { entry(3000, 4000, 0), entry(4000, 5000, 0), entry(5000, 6000, 0), entry(8000, 9000, 0) };
     Card card = {0};
-    score_card(se, 4, fake_price, NULL, 7000, &card);
+    score_card(se, 4, "m", fake_price, NULL, 7000, &card);
     CHECK(card.sets == 4 && card.k[0].n == 2 && card.k[0].in80 == 1 && card.k[0].in95 == 1);
     CHECK(card.k[0].noprice == 1 && card.k[0].pending == 1 && card.k[0].verdict == V_EARLY);
     NEAR(card.k[0].err_naive, 1e4 * log(1.1), 1e-6);
@@ -179,10 +182,101 @@ int main(int argc, char **argv)
             many[i] = entry(10000 + i * 900LL, 10060 + i * 900LL, 0);
             if (i >= hits[v]) many[i].lo95 = many[i].lo80 = 100.5;
         }
-        score_card(many, 1000, fake_price, NULL, 1LL << 40, &card);
+        score_card(many, 1000, "m", fake_price, NULL, 1LL << 40, &card);
         CHECK(card.k[0].in95 == hits[v] && card.k[0].verdict == want[v]);
     }
     CHECK(card.ndays == CARD_DAYS && card.day[0].day > card.day[1].day);
+
+    /* Duel: the rival's narrower range wins when both hold, and other models are left out */
+    static Entry pair[1200];
+    Duel du[NKIND];
+    for (int i = 0; i < 400; i++)
+        for (int v = 0; v < 3; v++) {
+            Entry y = entry(10000 + i * 900LL, 10060 + i * 900LL, 0);
+            strcpy(y.model, v == 0 ? "m" : v == 1 ? "rival" : "other");
+            if (v == 1) { y.lo95 = 98.5 + 0.2 * (i % 2); y.hi95 = 101.5; }
+            pair[3 * i + v] = y;
+        }
+    CHECK(duel(pair, 1200, "m", "rival", fake_price, NULL, 1LL << 40, du));
+    CHECK(du[0].n == 400 && du[0].in95 == 400 && du[0].gain > 0.2 && du[0].verdict == D_BETTER && du[1].n == 0);
+    duel(pair, 1200, "rival", "m", fake_price, NULL, 1LL << 40, du);
+    CHECK(du[0].n == 0);                              /* the main model is always written first */
+    duel(pair, 60, "m", "rival", fake_price, NULL, 1LL << 40, du);
+    CHECK(du[0].n == 20 && du[0].verdict == D_EARLY);
+    score_card(pair, 1200, "rival", fake_price, NULL, 1LL << 40, &card);
+    CHECK(card.sets == 400 && card.k[0].n == 400);
+
+    /* Surprise: 110 against a range that ends at 102 is five times too far */
+    Surprise su;
+    find_surprise(se, 4, "m", fake_price, NULL, 0, &su);
+    NEAR(su.ratio, 5, 1e-9);
+    CHECK(su.target == 5000 && su.price == 110);
+    find_surprise(se, 4, "m", fake_price, NULL, 5001, &su);
+    CHECK(su.ratio == 0);
+
+    /* New York time, across both clock changes in 2026 */
+    CHECK(et_offset(1772953199) == -18000 && et_offset(1772953200) == -14400);
+    CHECK(et_offset(1793512799) == -14400 && et_offset(1793512800) == -18000);
+    CHECK(et_hour(1767276000) == 9);                   /* 2026-01-01 14:00 UTC */
+
+    /* Events: jobs report on 8 January 2027 at 8:30 in New York, 13:30 UTC */
+    const Event *ev = event_next("GC=F", 1798700000);
+    CHECK(ev && ev->type == EV_JOBS && ev->t == 1799415000);
+    CHECK(event_next("CL=F", 1798700000)->type == EV_OIL);
+    CHECK(event_extra("GC=F", 1799415000 - 60, 1799415000) > 0 && event_extra("GC=F", 1799415000, 1799415060) == 0);
+    CHECK(event_extra("CL=F", 1799415000 - 60, 1799415000) == 0 && event_extra("AAPL", 1799415000 - 60, 1799415000) == 0);
+    CHECK(event_next("GC=F", events_end()) == NULL);
+
+    /* Per-minute weights: a constant 4 doubles the deviation, and extra variance is added once */
+    double mult[7] = { 4, 4, 4, 4, 4, 4, 4 };
+    Forecast fa, fb;
+    model_forecast(&p, &s, 100, 7, &fa);
+    model_forecast_ex(&p, &s, 100, 7, mult, 0, &fb);
+    NEAR(fb.sd, 2 * fa.sd, 1e-9);
+    NEAR(fb.mean, 2 * fa.mean, 1e-9);
+    model_forecast_ex(&p, &s, 100, 7, NULL, 50, &fb);
+    NEAR(fb.sd * fb.sd, fa.sd * fa.sd + 50, 1e-9);
+
+    /* Profile: one busy hour is found; calibrate: correct ranges need no correction */
+    static long long ht[3000], mt[8000];
+    static double hc[3000], mc[8000];
+    static int mg[8000];
+    Profile pr;
+    for (int i = 0; i < 3000; i++) {
+        ht[i] = 1735689600 + i * 3600LL;
+        double step = et_hour(ht[i]) == 10 ? 30 : 10;
+        hc[i] = i ? hc[i - 1] * exp((i % 2 ? step : -step) / RET_SCALE) : 100;
+    }
+    profile_build(ht, hc, 3000, ht[2999], &pr);
+    CHECK(pr.ok && pr.hour[10] > 5 && pr.hour[10] < 8 && pr.hour[3] < 1);
+    profile_build(ht, hc, 3000, ht[300], &pr);
+    CHECK(!pr.ok);
+    for (int i = 0; i < 8000; i++) {
+        mt[i] = i * 60LL;
+        mc[i] = i ? mc[i - 1] * exp(r[i] / RET_SCALE) : 100;
+        mg[i] = 1;
+    }
+    double z80, z95;
+    calibrate(&p, mt, mc, r, mg, 8000, 5, &z80, &z95);
+    NEAR(z80, 1.28, 0.12);
+    NEAR(z95, 1.96, 0.2);
+
+    /* Next-day range: options volatility is rescaled to past moves and averaged in */
+    static long long dd[1500];
+    static double dc[1500], di[1500];
+    Outlook ou;
+    for (int i = 0; i < 1500; i++) {
+        dd[i] = i;
+        dc[i] = i ? dc[i - 1] * exp(20 * r[i] / RET_SCALE) : 100;
+        di[i] = 40;
+    }
+    CHECK(outlook_make(dd, dc, 1500, dd, di, 0, &ou) && !ou.used_options && ou.lo95 < ou.lo80 && ou.hi80 < ou.hi95);
+    CHECK(outlook_make(dd, dc, 1500, dd, di, 1500, &ou) && ou.used_options);
+    double rms = 0;
+    for (int i = 1; i < 1500; i++) rms += 400 * r[i] * r[i] / 1499;
+    NEAR(ou.sd_options, sqrt(rms), 0.01);               /* constant quotes say only "the usual" */
+    CHECK(outlook_make(dd, dc, 1500, dd, di, 1400, &ou) && !ou.used_options);   /* stale quotes ignored */
+    CHECK(!outlook_make(dd, dc, 100, dd, di, 100, &ou));
 
     puts(fails ? "FAILED" : "all tests passed");
     return fails != 0;

@@ -220,28 +220,39 @@ static void unit_quantiles(double nu, double *q80, double *q95)
     *q80 = c80; *q95 = c95;
 }
 
-void model_forecast(const Params *p, const State *s, double last, int steps, Forecast *f)
+void model_widths(Forecast *f, double last, double z80, double z95)
 {
-    double mean = 0, r = s->r_last, var = 0;
+    f->lo80 = last * exp((f->mean - z80 * f->sd) / RET_SCALE);
+    f->hi80 = last * exp((f->mean + z80 * f->sd) / RET_SCALE);
+    f->lo95 = last * exp((f->mean - z95 * f->sd) / RET_SCALE);
+    f->hi95 = last * exp((f->mean + z95 * f->sd) / RET_SCALE);
+}
+
+void model_forecast_ex(const Params *p, const State *s, double last, int steps,
+                       const double *mult, double extra, Forecast *f)
+{
+    double mean = 0, r = s->r_last, var = extra;
     double lr = uncond_var(p), k = p->alpha + p->beta;
     double decay = pow(k, steps - 1), w = 0;
     /* Walk back from the last step: shock j echoes through the AR term for the
      * remaining steps-j bars, so its weight is 1 + phi + ... + phi^(steps-j). */
     for (int j = steps; j >= 1; j--) {
         r = p->mu + p->phi * r;
-        mean += r;
-        w = 1 + p->phi * w;
+        mean += mult ? sqrt(mult[steps - j]) * r : r;
+        w = (mult ? sqrt(mult[j - 1]) : 1) + p->phi * w;
         var += w * w * (lr + decay * (s->h_next - lr));
         decay /= k;
     }
-    double q80, q95, sd = sqrt(var);
+    double q80, q95;
     unit_quantiles(p->nu, &q80, &q95);
     f->mean = mean;
-    f->sd = sd;
+    f->sd = sqrt(var);
     f->price = last * exp(mean / RET_SCALE);
-    f->lo80 = last * exp((mean - q80 * sd) / RET_SCALE);
-    f->hi80 = last * exp((mean + q80 * sd) / RET_SCALE);
-    f->lo95 = last * exp((mean - q95 * sd) / RET_SCALE);
-    f->hi95 = last * exp((mean + q95 * sd) / RET_SCALE);
-    f->p_up = t_cdf(mean / sd * sqrt(p->nu / (p->nu - 2)), p->nu);
+    model_widths(f, last, q80, q95);
+    f->p_up = t_cdf(mean / f->sd * sqrt(p->nu / (p->nu - 2)), p->nu);
+}
+
+void model_forecast(const Params *p, const State *s, double last, int steps, Forecast *f)
+{
+    model_forecast_ex(p, s, last, steps, NULL, 0, f);
 }
