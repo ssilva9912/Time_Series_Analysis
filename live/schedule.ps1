@@ -3,10 +3,13 @@
 # the jobs point at this copy.
 #   powershell -ExecutionPolicy Bypass -File live\schedule.ps1
 #   powershell -ExecutionPolicy Bypass -File live\schedule.ps1 -Symbols "GC=F,AAPL" -At 18:00
+#   powershell -ExecutionPolicy Bypass -File live\schedule.ps1 -NoAlerts
 #   powershell -ExecutionPolicy Bypass -File live\schedule.ps1 -Remove
+# The logger also shows a Windows notification after a much bigger move than expected.
 param(
     [string]$Symbols = 'GC=F,DX-Y.NYB,CL=F',
     [string]$At = '18:00',
+    [switch]$NoAlerts,
     [switch]$Remove
 )
 $ErrorActionPreference = 'Stop'
@@ -44,7 +47,7 @@ Add-Job $recorder 'record' (New-ScheduledTaskTrigger -Daily -At $At) `
         -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 10))
 
 # A forecast cannot be made late, so a missed slot stays missed.
-Add-Job $logger 'log' (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 15)) `
+Add-Job $logger $(if ($NoAlerts) { 'log' } else { 'log --notify' }) (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 15)) `
     (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5))
 
 "Scheduled for: $($list -join ', ')"

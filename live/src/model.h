@@ -34,6 +34,11 @@ double model_loglik(const Params *p, const double *r, const int *gap, int n, Sta
 State  model_start(const Params *p);
 void   model_update(const Params *p, State *s, double r, int gap);
 void   model_forecast(const Params *p, const State *s, double last_price, int steps, Forecast *f);
+/* The same, when minute j's variance is scaled by mult[j-1] and extra variance (bps^2) is added. */
+void   model_forecast_ex(const Params *p, const State *s, double last_price, int steps,
+                         const double *mult, double extra, Forecast *f);
+/* Replaces the ranges with mean +/- z80 and z95 standard deviations. */
+void   model_widths(Forecast *f, double last_price, double z80, double z95);
 
 double t_cdf(double x, double nu);
 double t_quantile(double q, double nu);

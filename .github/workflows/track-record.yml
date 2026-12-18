@@ -1,0 +1,58 @@
+# Logs forecasts on GitHub's computers, so the record has no gaps when a PC is off and
+# its commits show when each forecast was made. Saved on the track-record branch.
+name: Track record
+on:
+  schedule:
+    - cron: "4,34 * * * 0-5"      # Sunday to Friday, UTC. GitHub may start late or skip runs.
+  workflow_dispatch:
+  pull_request:                   # a trial run that saves nothing
+    paths: [".github/workflows/track-record.yml"]
+permissions:
+  contents: write
+concurrency:
+  group: track-record-${{ github.event_name }}
+  cancel-in-progress: false
+jobs:
+  log:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v5
+        id: build
+        with:
+          path: live/build/tsa.exe
+          key: tsa-${{ hashFiles('live/src/**', 'live/build.bat') }}
+      - name: Build
+        if: steps.build.outputs.cache-hit != 'true'
+        shell: cmd
+        run: live\build.bat
+      - name: Get the record so far
+        shell: bash
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global core.autocrlf false
+          if git fetch --depth 1 origin track-record; then
+            git worktree add record FETCH_HEAD
+          else
+            git worktree add --detach record
+            cd record && git checkout --orphan track-record && git rm -rqf .
+            printf '# Track record\n\nForecasts saved by a scheduled job before their outcomes existed. Each commit shows when.\nThe files are described in `live/README.md` on the main branch.\n' > README.md
+          fi
+      - name: Log forecasts
+        shell: bash
+        run: live/build/tsa.exe log --data record
+      - name: Save
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        shell: bash
+        run: |
+          cd record
+          git add -A
+          git diff --cached --quiet && exit 0
+          git commit -qm "Forecasts $(date -u +'%Y-%m-%d %H:%M') UTC"
+          git push origin HEAD:track-record
+      - name: Show what would be saved
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: tail -n 4 record/*.csv

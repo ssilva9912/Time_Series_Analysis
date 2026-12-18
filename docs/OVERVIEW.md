@@ -13,7 +13,7 @@
 **Next steps.**
 1. Use a real-time feed if minute-level freshness matters.
 2. Let the recorder and the forecast log build up. Yahoo only serves the last 7 days of minute bars, which is too little to test minute-level ideas well. Rerun the tests once a few weeks are saved.
-3. Keep GARCH-t as the core model. None of the alternatives tested beat it convincingly.
+3. Keep GARCH-t as the main minute model until live results show a rival is better. For the next daily close, options prices already improve it.
 
 ## System diagram
 
@@ -35,6 +35,13 @@ flowchart LR
     Y -->|tsa record, once a day| K[(Minute bars on disk<br/>store.c)]
     K --> B[Backtest and<br/>market tests]
     Y -->|tsa log, every 15 min| L[(Forecast log<br/>score.c)]
+    L --> M[Compare rival models<br/>rivals.c]
+    M --> D
+    O[Options indexes and<br/>daily prices] --> N[Next-day range<br/>outlook.c]
+    N --> D
+    E[Release calendar<br/>events.c] --> D
+    E --> L
+    H[GitHub, every 30 min] -->|track-record branch| J[(Public forecast log)]
     L --> G[Score against<br/>what happened]
     K --> G
     G --> D
@@ -44,7 +51,7 @@ Refits happen after a forecast is published, so the display never waits for one.
 
 ## Test results
 
-Measured 17 December 2026. Minute results cover 7 days, so treat them as indicative. Rerun them with `tsa backtest` and `python research/market_tests.py`; both include recorded bars, so the numbers will change as data builds up.
+Measured 17 December 2026. Minute results cover 7 days, so treat them as indicative. Rerun them with `tsa backtest`, `python research/market_tests.py` and `python research/new_information.py`. The first two include recorded bars, so the numbers will change as data builds up.
 
 | Question | Test | Result |
 |---|---|---|
@@ -55,6 +62,8 @@ Measured 17 December 2026. Minute results cover 7 days, so treat them as indicat
 | Do fat tails matter? | Student-t versus normal errors, daily | Better in all three, significant for the dollar index only |
 | Do GJR, EGARCH or HAR-type models help? | Same, daily | No significant gain; GJR and EGARCH were worse for oil |
 | Does a time-of-day adjustment help? | Hourly volatility factor, minute data | No significant gain yet, though the busiest hour is 3 to 12 times as volatile as the quietest |
+| Do options prices help the next-day range? | Walk-forward since 2012, options quotes a day late | Yes for gold and oil (t = 7.2 and 6.4, in both halves). VIX does not help the dollar index |
+| Do scheduled releases matter? | Two years of hourly bars | Yes for gold and the dollar index: a Fed decision or jobs report adds 9 to 25 average hours of variance. CPI is clear for the dollar index only. No clear effect on oil |
 | Does MCMC change the forecast? | Bayesian GARCH-t versus maximum likelihood | Range width within 2% on full daily history |
 
 ## Track record

@@ -1,6 +1,7 @@
 /* tsa - live prices and per-minute forecasts.  See live/README.md. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
 #include <process.h>
 #include <stdarg.h>
 #include <math.h>
@@ -8,8 +9,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "events.h"
 #include "feed.h"
 #include "model.h"
+#include "outlook.h"
+#include "rivals.h"
 #include "score.h"
 #include "store.h"
 #include "ui.h"
@@ -21,8 +25,10 @@
 #define PENDING       64
 #define HIST          240              /* bars sent to the dashboard chart */
 #define LATER         15
-#define MODEL_ID      "garch-t-1"      /* change when the model changes, so scores stay separate */
+#define MODEL_ID      MODEL_IDS[M_MAIN]   /* change the name in rivals.c when a model changes */
 #define CARD_MS       60000.0
+#define OUTLOOK_MS    (60 * 60 * 1000.0)
+#define ALERT_SHOWN   86400            /* the dashboard shows a surprise for a day */
 #define FIT_BARS_MIN  300
 #define FIT_BARS_MAX  10000            /* fit on recent bars only, about 7 to 10 days */
 #define MAX_SERIES    600000
@@ -88,10 +94,13 @@ static Row rows[MAX_SYMS];
 static int nrows;                      /* slots ever used; only the dashboard frees any */
 static volatile LONG slot[MAX_SYMS];
 static HANDLE threads[MAX_SYMS];
-static Card cards[MAX_SYMS];
+/* What the forecast log says, plus the next-day range. */
+typedef struct { Card card; Duel duel[NMODEL][NKIND]; Surprise surprise; } Record;
+static Record records[MAX_SYMS];
+static Outlook outlooks[MAX_SYMS];
 
 static int load_stored(Series *s, const char *sym);
-static int make_card(const Series *s, const char *sym, Card *card);
+static int make_record(const Series *s, const char *sym, Record *rec);
 static SRWLOCK lock = SRWLOCK_INIT;
 static volatile LONG stopping;
 static int poll_ms = 5000;
@@ -133,7 +142,7 @@ static unsigned __stdcall worker(void *arg)
     Pending pend[PENDING] = {0};
     Params p = {0};
     State st = {0};
-    double last_fit = 0, last_card = 0;
+    double last_fit = 0, last_card = 0, last_outlook = 0;
     int loaded = 0;
     Row row;
 
@@ -211,13 +220,23 @@ static unsigned __stdcall worker(void *arg)
             ReleaseSRWLockExclusive(&lock);
 
             if (!last_card || now_ms() - last_card > CARD_MS) {
-                Card card;
-                if (make_card(s, row.symbol, &card)) {
+                Record rec;
+                if (make_record(s, row.symbol, &rec)) {
                     AcquireSRWLockExclusive(&lock);
-                    cards[id] = card;
+                    records[id] = rec;
                     ReleaseSRWLockExclusive(&lock);
                 }
                 last_card = now_ms();
+            }
+
+            if (!last_outlook || now_ms() - last_outlook > OUTLOOK_MS) {
+                Outlook o;
+                if (outlook_fetch(feed, ch, row.symbol, (long long)time(NULL), &o)) {
+                    AcquireSRWLockExclusive(&lock);
+                    outlooks[id] = o;
+                    ReleaseSRWLockExclusive(&lock);
+                }
+                last_outlook = now_ms();
             }
 
             /* Refit after publishing so the user never waits for it. */
@@ -542,18 +561,86 @@ static void backtest(const Series *s, const char *sym)
     free(tmp);
 }
 
+/* The rivals on the same bars, at the distances the logger uses with a 10-minute-old feed. */
+static void backtest_rivals(const Series *s, const char *sym, const Chart *hourly)
+{
+    enum { REFIT = 240 };
+    static const int H[NKIND] = { 11, 26, 71 };
+    struct { int n, in80, in95; double is; } m[NMODEL][NKIND] = {0};
+    int start = s->n / 2 < FIT_BARS_MAX ? s->n / 2 : FIT_BARS_MAX, last_refit = -REFIT, alerts = 0;
+    double *flat = malloc(s->n * sizeof *flat), z80[NKIND], z95[NKIND];
+    Params p = {0}, q = {0};
+    State st = {0}, sq = {0};
+    Profile pr;
+    long long seen = 0;
+    if (!flat || start < FIT_BARS_MIN) { free(flat); return; }
+    profile_build(hourly->t, hourly->c, hourly->n, s->t[start], &pr);      /* nothing from the test period */
+    if (!pr.ok) { printf("%s: not enough hourly history to test the rivals\n", sym); free(flat); return; }
+    profile_flatten(&pr, s->t, s->r, s->n, flat);
+
+    for (int i = start; i < s->n; i++) {
+        if (i - last_refit >= REFIT) {
+            int from = i + 1 > FIT_BARS_MAX ? i + 1 - FIT_BARS_MAX : 0, n = i + 1 - from;
+            if (!fit_recent(s, i + 1, &p, &st) || !model_fit(flat + from, s->gap + from, n, &q)) break;
+            model_loglik(&q, flat + from, s->gap + from, n, &sq);
+            for (int k = 0; k < NKIND; k++)
+                calibrate(&p, s->t + from, s->c + from, s->r + from, s->gap + from, n, H[k], &z80[k], &z95[k]);
+            last_refit = i;
+        } else {
+            model_update(&p, &st, s->r[i], s->gap[i]);
+            model_update(&q, &sq, flat[i], s->gap[i]);
+        }
+        for (int k = 0; k < NKIND; k++) {
+            int e = bar_at(s, i, H[k]);
+            if (e < 0) continue;
+            for (int v = 0; v < NMODEL; v++) {
+                Forecast f;
+                if (v <= M_EMP) model_forecast(&p, &st, 1, H[k], &f);
+                else day_forecast(&pr, &q, &sq, 1, s->t[i] + BAR, H[k], v == M_NEWS ? sym : NULL, &f);
+                if (v == M_EMP) model_widths(&f, 1, z80[k], z95[k]);
+                double x = s->c[e] / s->c[i];
+                m[v][k].n++;
+                m[v][k].in80 += x >= f.lo80 && x <= f.hi80;
+                m[v][k].in95 += x >= f.lo95 && x <= f.hi95;
+                m[v][k].is += interval_score(RET_SCALE * log(x), RET_SCALE * log(f.lo95), RET_SCALE * log(f.hi95));
+                /* One alert per event: moves within two hours of the last one are the same story. */
+                if (v == M_MAIN && s->t[i] % LOG_SLOT == 0 && s->t[e] - seen > 7200 &&
+                    (x > f.price ? (x - f.price) / (f.hi95 - f.price) : (f.price - x) / (f.price - f.lo95)) >= ALERT_RATIO) {
+                    alerts++;
+                    seen = s->t[e];
+                }
+            }
+        }
+    }
+    printf("\n%s rivals: in 80%% / in 95%% / 95%% interval score versus %s (positive is better)\n", sym, MODEL_IDS[M_MAIN]);
+    for (int v = 0; v < NMODEL; v++) {
+        printf("  %-13s", MODEL_IDS[v]);
+        for (int k = 0; k < NKIND; k++)
+            if (m[v][k].n) printf(" | %2dm %5.1f%% %5.1f%% %+6.1f%%", H[k], 100.0 * m[v][k].in80 / m[v][k].n,
+                                  100.0 * m[v][k].in95 / m[v][k].n, 100 * (1 - m[v][k].is / m[M_MAIN][k].is));
+        printf("\n");
+    }
+    printf("  big-move alerts in that time: %d in %.1f days\n", alerts, (s->t[s->n - 1] - s->t[start]) / 86400.0);
+    free(flat);
+}
+
 static int run_backtest(void)
 {
     Feed *feed = feed_open();
     Series *s = malloc(sizeof *s);
-    int ok = feed && s;
+    Chart *ch = calloc(1, sizeof *ch);
+    int ok = feed && s && ch;
     for (int i = 0; ok && i < nrows; i++)
-        if (load_series(feed, rows[i].symbol, s)) backtest(s, rows[i].symbol);
+        if (load_series(feed, rows[i].symbol, s)) {
+            backtest(s, rows[i].symbol);
+            if (!feed_chart(feed, rows[i].symbol, "2y", "1h", ch, NULL, NULL)) backtest_rivals(s, rows[i].symbol, ch);
+        }
     printf("\nnaive = price stays where it is. RMSE chg: negative is better than naive.\n"
            "range skill: 95%% interval score versus fixed-width ranges; positive is better.\n"
            "direction: hit rate with an approximate 95%% margin; 50%% is a coin flip.\n");
     feed_close(feed);
     free(s);
+    free(ch);
     return !ok;
 }
 
@@ -576,26 +663,82 @@ static double close_at(const void *ctx, long long t)
     return 0;
 }
 
-static int make_card(const Series *s, const char *sym, Card *card)
+static int make_record(const Series *s, const char *sym, Record *rec)
 {
     char path[MAX_PATH];
     Entry *e;
+    memset(rec, 0, sizeof *rec);
     log_path(sym, path, sizeof path);
-    int n = log_load(path, &e, &card->bad);
+    int n = log_load(path, &e, &rec->card.bad);
     if (n < 0) return 0;
-    score_card(e, n, close_at, s, s->n ? s->t[s->n - 1] + BAR : 0, card);
+    long long known = s->n ? s->t[s->n - 1] + BAR : 0;
+    score_card(e, n, MODEL_ID, close_at, s, known, &rec->card);
+    for (int v = M_MAIN + 1; v < NMODEL; v++) duel(e, n, MODEL_ID, MODEL_IDS[v], close_at, s, known, rec->duel[v]);
+    find_surprise(e, n, MODEL_ID, close_at, s, known - ALERT_SHOWN, &rec->surprise);
     free(e);
     return 1;
 }
 
+static void describe_surprise(const Surprise *x, const char *sym, char *b, size_t n)
+{
+    snprintf(b, n, "%s moved %+.2f%% in %lld minutes, %.1f times as far as the 95%% range allowed", sym,
+             100 * (x->price / x->last - 1), (x->target - x->from) / 60, x->ratio);
+}
+
+/* A Windows notification. It needs a moment on screen before the icon is taken away again. */
+static void notify(const char *text)
+{
+    HWND w = CreateWindowExA(0, "STATIC", "tsa", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+    NOTIFYICONDATAA d = { .cbSize = sizeof d, .hWnd = w, .uID = 1, .uFlags = NIF_ICON | NIF_INFO | NIF_TIP };
+    if (!w) return;
+    d.hIcon = LoadIconA(NULL, (LPCSTR)IDI_INFORMATION);
+    strcpy(d.szTip, "tsa");
+    strcpy(d.szInfoTitle, "Bigger move than expected");
+    snprintf(d.szInfo, sizeof d.szInfo, "%s", text);
+    d.dwInfoFlags = NIIF_INFO;
+    if (Shell_NotifyIconA(NIM_ADD, &d)) {
+        Sleep(8000);
+        Shell_NotifyIconA(NIM_DELETE, &d);
+    }
+    DestroyWindow(w);
+}
+
+/* Reports a new surprise once. Alerts already given are kept in a small file. */
+static void check_alert(const Series *s, const char *sym, const char *stamp, int show)
+{
+    char path[MAX_PATH], line[256], text[160];
+    long long last = 0, t;
+    Record rec;
+    if (!make_record(s, sym, &rec) || rec.surprise.ratio <= 0) return;
+    snprintf(path, sizeof path, "%s\\%s_alerts.csv", data_dir, sym);
+    FILE *f = fopen(path, "r");
+    if (f) {
+        while (fgets(line, sizeof line, f)) if (sscanf(line, "%lld,", &t) == 1 && t > last) last = t;
+        fclose(f);
+    }
+    /* Old news after a pause is not worth an alert, nor is the same move seen again. */
+    if (rec.surprise.target <= last + 7200 || rec.surprise.target < (long long)time(NULL) - 3600) return;
+    describe_surprise(&rec.surprise, sym, text, sizeof text);
+    f = fopen(path, "a");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    if (!ftell(f)) fprintf(f, "target,from,kind,price_before,price_after,ratio\n");
+    int ok = fprintf(f, "%lld,%lld,%d,%.9g,%.9g,%.2f\n", rec.surprise.target, rec.surprise.from, rec.surprise.kind,
+                     rec.surprise.last, rec.surprise.price, rec.surprise.ratio) > 0;
+    if (fclose(f) || !ok) return;
+    printf("%s  ALERT: %s\n", stamp, text);
+    if (show) notify(text);
+}
+
 /* Makes one set of forecasts per symbol, writes them down and exits. */
-static int run_log(void)
+static int run_log(int show_alerts)
 {
     Feed *feed = feed_open();
     Series *s = malloc(sizeof *s);
-    double *tmp = malloc(sizeof(double) * FIT_BARS_MAX);
+    Chart *ch = calloc(1, sizeof *ch);
+    double *tmp = malloc(sizeof(double) * FIT_BARS_MAX), *flat = malloc(sizeof(double) * FIT_BARS_MAX);
     int failed = 0;
-    if (!feed || !s || !tmp) { printf("could not start\n"); return 1; }
+    if (!feed || !s || !ch || !tmp || !flat) { printf("could not start\n"); return 1; }
     if (!CreateDirectoryA(data_dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
         printf("Cannot create folder: %s\n", data_dir);
         return 1;
@@ -608,9 +751,10 @@ static int run_log(void)
     for (int i = 0; i < nrows; i++) {
         const char *sym = rows[i].symbol;
         char path[MAX_PATH], stamp[32];
-        Entry e[NKIND] = {0};
-        Params p;
-        State st;
+        Entry e[NMODEL * NKIND] = {0};
+        Params p, q;
+        State st, sq;
+        Profile pr = {0};
         time_t now = time(NULL);
         struct tm tm;
         localtime_s(&tm, &now);
@@ -622,40 +766,51 @@ static int run_log(void)
             failed = 1;
             continue;
         }
-        int last = s->n - 1;
+        int last = s->n - 1, from = s->n > FIT_BARS_MAX ? s->n - FIT_BARS_MAX : 0, n = s->n - from, count = 0;
+        /* Without hourly history the rivals that need it sit this one out. */
+        if (!feed_chart(feed, sym, "2y", "1h", ch, NULL, NULL))
+            profile_build(ch->t, ch->c, ch->n, s->t[last] + BAR, &pr);
+        if (pr.ok) {
+            profile_flatten(&pr, s->t + from, s->r + from, n, flat);
+            pr.ok = model_fit(flat, s->gap + from, n, &q);
+            if (pr.ok) model_loglik(&q, flat, s->gap + from, n, &sq);
+        }
         now = time(NULL);                  /* after the work, so "made" is never too early */
         long long data_to = s->t[last] + BAR, target = (long long)now / BAR * BAR + BAR;
         if ((target - data_to) / BAR > MAX_STEPS) { printf("market closed, nothing to log\n"); continue; }
         for (int k = 0; k < NKIND; k++) {
-            Forecast f;
-            double lo, hi;
-            e[k].made = now;
-            e[k].data_to = data_to;
-            e[k].target = target + KIND_MIN[k] * BAR;
-            e[k].kind = KIND_MIN[k];
-            strcpy(e[k].model, MODEL_ID);
-            int steps = (int)((e[k].target - data_to) / BAR);
-            model_forecast(&p, &st, s->c[last], steps, &f);
+            double lo, hi, z80, z95;
+            int steps = (int)((target - data_to) / BAR) + KIND_MIN[k];
             fixed_range(s, last, steps, tmp, &lo, &hi);
-            e[k].last = s->c[last];
-            e[k].price = f.price;
-            e[k].lo80 = f.lo80; e[k].hi80 = f.hi80;
-            e[k].lo95 = f.lo95; e[k].hi95 = f.hi95;
-            e[k].p_up = f.p_up;
-            e[k].fix_lo = s->c[last] * exp(lo / RET_SCALE);
-            e[k].fix_hi = s->c[last] * exp(hi / RET_SCALE);
+            calibrate(&p, s->t + from, s->c + from, s->r + from, s->gap + from, n, steps, &z80, &z95);
+            for (int v = 0; v < NMODEL; v++) {
+                Forecast f;
+                if (v >= M_DAY && !pr.ok) continue;
+                if (v <= M_EMP) model_forecast(&p, &st, s->c[last], steps, &f);
+                else day_forecast(&pr, &q, &sq, s->c[last], data_to, steps, v == M_NEWS ? sym : NULL, &f);
+                if (v == M_EMP) model_widths(&f, s->c[last], z80, z95);
+                Entry x = { now, data_to, target + KIND_MIN[k] * BAR, KIND_MIN[k], "", s->c[last], f.price,
+                            f.lo80, f.hi80, f.lo95, f.hi95, f.p_up,
+                            s->c[last] * exp(lo / RET_SCALE), s->c[last] * exp(hi / RET_SCALE) };
+                strcpy(x.model, MODEL_IDS[v]);
+                e[count++] = x;
+            }
         }
         log_path(sym, path, sizeof path);
-        int rc = log_append(path, e, NKIND);
+        int rc = log_append(path, e, count);
         if (rc < 0) { printf("FAILED: cannot write %s\n", path); failed = 1; }
         else if (!rc) printf("already logged this quarter hour\n");
-        else printf("logged %d forecasts, prices up to %lld min ago\n", NKIND, ((long long)now - data_to) / 60);
+        else printf("logged %d forecasts, prices up to %lld min ago%s\n", count, ((long long)now - data_to) / 60,
+                    pr.ok ? "" : " (no hourly history, two rivals skipped)");
+        check_alert(s, sym, stamp, show_alerts);
     }
     ReleaseMutex(mutex);
     CloseHandle(mutex);
     feed_close(feed);
     free(s);
+    free(ch);
     free(tmp);
+    free(flat);
     return failed;
 }
 
@@ -671,10 +826,11 @@ static int run_score(void)
     Series *s = malloc(sizeof *s);
     if (!feed || !s) { printf("could not start\n"); return 1; }
     for (int i = 0; i < nrows; i++) {
-        Card c = {0};
+        static Record rec;
         char day[32];
         load_series(feed, rows[i].symbol, s);
-        if (!make_card(s, rows[i].symbol, &c)) { printf("%s: cannot read its forecast log\n", rows[i].symbol); continue; }
+        if (!make_record(s, rows[i].symbol, &rec)) { printf("%s: cannot read its forecast log\n", rows[i].symbol); continue; }
+        const Card c = rec.card;
         printf("\n%s  ", rows[i].symbol);
         if (!c.sets) { printf("no forecasts logged yet\n"); continue; }
         time_t t = (time_t)c.first_made;
@@ -693,12 +849,68 @@ static int run_score(void)
             else printf("%7s %7s %11s %11s", "-", "-", "-", "-");
             printf(" %8d %9d  %s\n", x->pending, x->noprice, verdict_text(x->verdict));
         }
+        for (int v = M_MAIN + 1; v < NMODEL; v++) {
+            if (!rec.duel[v][0].n && !rec.duel[v][1].n && !rec.duel[v][2].n) continue;
+            printf("  %-12s versus %s:", MODEL_IDS[v], MODEL_ID);
+            for (int k = 0; k < NKIND; k++) {
+                static const char *const word[] = { "too early", "no clear difference", "BETTER", "worse" };
+                const Duel *u = &rec.duel[v][k];
+                printf("%s %s %+.1f%% of %d (%s)", k ? "," : "", kind_name(k), 100 * u->gain, u->n, word[u->verdict]);
+            }
+            printf("\n");
+        }
     }
     printf("\nprice err: versus assuming no change; negative is better.\n"
-           "range skill: versus fixed-width ranges; positive is better.\n");
+           "range skill: versus fixed-width ranges; positive is better.\n"
+           "versus lines: how much better the rival's 95%% ranges score, on the same forecasts.\n");
     feed_close(feed);
     free(s);
     return 0;
+}
+
+/* ---- next-day range ---- */
+
+static void day_str(long long d, char *b, size_t n)
+{
+    time_t t = (time_t)(d * 86400);
+    struct tm tm;
+    gmtime_s(&tm, &t);
+    strftime(b, n, "%a %d %b %Y", &tm);
+}
+
+static int run_outlook(void)
+{
+    Feed *feed = feed_open();
+    Chart *ch = calloc(1, sizeof *ch);
+    int failed = 0;
+    if (!feed || !ch) { printf("could not start\n"); return 1; }
+    for (int i = 0; i < nrows; i++) {
+        Outlook o;
+        char day[32];
+        long long now = (long long)time(NULL);
+        if (!outlook_fetch(feed, ch, rows[i].symbol, now, &o)) {
+            printf("%-9s not enough daily history\n", rows[i].symbol);
+            failed = 1;
+            continue;
+        }
+        int d = o.last < 10 ? 4 : o.last < 1000 ? 3 : 2;
+        day_str(o.day, day, sizeof day);
+        printf("%-9s close on %s: %.*f. Next close, 95%% range: %.*f to %.*f (%+.1f%% to %+.1f%%)\n", rows[i].symbol, day,
+               d, o.last, d, o.lo95, d, o.hi95, 100 * (o.lo95 / o.last - 1), 100 * (o.hi95 / o.last - 1));
+        printf("%-9s daily volatility: %.2f%% from past prices", "", o.sd_garch / 100);
+        if (o.used_options) printf(", %.2f%% from options prices", o.sd_options / 100);
+        const Event *e = event_next(rows[i].symbol, now);
+        if (e) {
+            char clock[16];
+            day_str(et_day(e->t), day, sizeof day);
+            clock_str(e->t, clock, sizeof clock);
+            printf(". Next release: %s, %s, %s your time", event_name(e->type), day, clock);
+        }
+        printf("\n");
+    }
+    feed_close(feed);
+    free(ch);
+    return failed;
 }
 
 /* ---- latency benchmark ---- */
@@ -760,7 +972,8 @@ static int valid_symbol(const char *s)
 static void set_symbol(int i, const char *s)
 {
     memset(&rows[i], 0, sizeof rows[i]);
-    memset(&cards[i], 0, sizeof cards[i]);
+    memset(&records[i], 0, sizeof records[i]);
+    memset(&outlooks[i], 0, sizeof outlooks[i]);
     for (size_t k = 0; s[k]; k++)
         rows[i].symbol[k] = (char)(s[k] >= 'a' && s[k] <= 'z' ? s[k] - 32 : s[k]);
     slot[i] = SLOT_ON;
@@ -839,6 +1052,29 @@ static void put_card(Out *o, const Card *c)
     put(o, "]}");
 }
 
+static void put_extras(Out *o, const char *sym, const Record *rec, const Outlook *x)
+{
+    put(o, ",\"rivals\":[");
+    for (int v = M_MAIN + 1; v < NMODEL; v++) {
+        put(o, "%s{\"id\":\"%s\",\"k\":[", v > M_MAIN + 1 ? "," : "", MODEL_IDS[v]);
+        for (int k = 0; k < NKIND; k++) {
+            const Duel *u = &rec->duel[v][k];
+            put(o, "%s[%d,%d,%.4f,%d]", k ? "," : "", u->n, u->in95, u->gain, u->verdict);
+        }
+        put(o, "]}");
+    }
+    put(o, "]");
+    if (rec->surprise.ratio > 0)
+        put(o, ",\"surprise\":{\"from\":%lld,\"to\":%lld,\"move\":%.6f,\"ratio\":%.2f}", rec->surprise.from,
+            rec->surprise.target, rec->surprise.price / rec->surprise.last - 1, rec->surprise.ratio);
+    if (x->ok)
+        put(o, ",\"outlook\":{\"day\":%lld,\"last\":%.9g,\"r\":[%.9g,%.9g,%.9g,%.9g],\"options\":%d}", x->day, x->last,
+            x->lo80, x->hi80, x->lo95, x->hi95, x->used_options);
+    const Event *e = event_next(sym, (long long)time(NULL));
+    if (e) put(o, ",\"event\":{\"t\":%lld,\"name\":\"%s\",\"moves\":%d}", e->t, event_name(e->type),
+               event_extra(sym, e->t - 1, e->t) > 0);
+}
+
 static size_t api_state(const char *selected, char *buf, size_t cap)
 {
     Out o = { buf, 0, cap };
@@ -868,7 +1104,8 @@ static size_t api_state(const char *selected, char *buf, size_t cap)
             put(&o, "],\"fan\":[");
             for (int k = 0; k < r->nf; k++) { if (k) put(&o, ","); put_fc(&o, &r->fan[k]); }
             put(&o, "]");
-            put_card(&o, &cards[i]);
+            put_card(&o, &records[i].card);
+            put_extras(&o, r->symbol, &records[i], &outlooks[i]);
         }
         put(&o, "}");
     }
@@ -889,19 +1126,21 @@ static int run_ui(int port, int open_browser)
 
 static int usage(void)
 {
-    printf("tsa [ui|watch|once|record|log|score|backtest|bench] [options] [SYMBOL ...]\n\n"
+    printf("tsa [ui|watch|once|record|log|score|outlook|backtest|bench] [options] [SYMBOL ...]\n\n"
            "  ui        dashboard in your browser (default)\n"
            "  watch     live table in the terminal\n"
            "  once      print the table once and exit\n"
            "  record    save new minute bars to disk and exit; run it at least every 6 days\n"
            "  log       write down one set of forecasts and exit; at most one per quarter hour\n"
            "  score     check logged forecasts against what happened\n"
+           "  outlook   range for the next daily close, and the next scheduled release\n"
            "  backtest  walk-forward test on recorded bars plus the last 7 days\n"
            "  bench     measure latency\n\n"
            "  --every SECONDS   how often to poll (default 5)\n"
            "  --data FOLDER     where recorded bars are kept (default: live\\data)\n"
            "  --out FILE        add messages to FILE instead of the screen\n"
            "  --port NUMBER     dashboard port (default 8710)\n"
+           "  --notify          with log: show a Windows notification after a surprising move\n"
            "  --no-open         do not open the browser\n\n"
            "Symbols are Yahoo tickers: AAPL, MSFT, ^GSPC, GC=F. Default: GC=F DX-Y.NYB CL=F\n");
     return 2;
@@ -921,10 +1160,10 @@ static int add_symbol(const char *s)
 int main(int argc, char **argv)
 {
     const char *cmd = "ui";
-    int i = 1, port = 8710, open_browser = 1;
+    int i = 1, port = 8710, open_browser = 1, show_alerts = 0;
     default_data_dir();
     if (argc > 1 && (!strcmp(argv[1], "ui") || !strcmp(argv[1], "watch") || !strcmp(argv[1], "once") || !strcmp(argv[1], "record") ||
-                     !strcmp(argv[1], "log") || !strcmp(argv[1], "score") ||
+                     !strcmp(argv[1], "log") || !strcmp(argv[1], "score") || !strcmp(argv[1], "outlook") ||
                      !strcmp(argv[1], "backtest") || !strcmp(argv[1], "bench")))
         cmd = argv[i++];
     for (; i < argc; i++) {
@@ -937,6 +1176,8 @@ int main(int argc, char **argv)
             if (port < 1024 || port > 65535) { printf("--port takes 1024 to 65535.\n"); return 2; }
         } else if (!strcmp(argv[i], "--out") && i + 1 < argc) {
             if (!freopen(argv[++i], "a", stdout)) return 2;
+        } else if (!strcmp(argv[i], "--notify")) {
+            show_alerts = 1;
         } else if (!strcmp(argv[i], "--no-open")) {
             open_browser = 0;
         } else if (!strcmp(argv[i], "--data") && i + 1 < argc) {
@@ -948,7 +1189,8 @@ int main(int argc, char **argv)
     if (!nrows) { add_symbol("GC=F"); add_symbol("DX-Y.NYB"); add_symbol("CL=F"); }
     if (!strcmp(cmd, "ui")) return run_ui(port, open_browser);
     if (!strcmp(cmd, "record")) return run_record();
-    if (!strcmp(cmd, "log")) return run_log();
+    if (!strcmp(cmd, "log")) return run_log(show_alerts);
+    if (!strcmp(cmd, "outlook")) return run_outlook();
     if (!strcmp(cmd, "score")) return run_score();
     if (!strcmp(cmd, "backtest")) return run_backtest();
     if (!strcmp(cmd, "bench")) return run_bench();

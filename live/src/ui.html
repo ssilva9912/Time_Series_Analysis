@@ -51,6 +51,11 @@ th:first-child,td:first-child{text-align:left;padding-left:0}
 h2{font-size:18px;font-weight:600;margin:36px 0 0}
 h2+.foot{margin-top:4px}
 .foot{font-size:13px;color:var(--ink2);margin-top:18px;max-width:78ch}
+.note{border-left:3px solid var(--ink2);padding:2px 0 2px 12px;margin:10px 0 0;max-width:70ch}
+#alert{border-color:var(--down)}
+.size{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:end;margin:16px 0 0}
+.size label{font-size:13px;color:var(--ink2);display:grid;gap:4px}
+.size input{width:150px;color:var(--ink);font-size:15px;flex:none}
 [hidden]{display:none!important}
 @media (max-width:760px){.app{display:block}aside{border-right:0;border-bottom:1px solid var(--grid)}main{padding:18px 14px}#plot{height:300px}.tw{overflow-x:auto}li .drop{opacity:1}}
 </style>
@@ -69,6 +74,8 @@ h2+.foot{margin-top:4px}
     <div class="price" id="price"></div>
     <div id="delta"></div>
     <p class="say" id="say"></p>
+    <p class="note" id="alert" role="status" hidden></p>
+    <p class="note" id="event" hidden></p>
     <div class="bar">
       <div class="legend">
         <span><i style="border-top:2px solid var(--series)"></i>Price</span>
@@ -83,11 +90,27 @@ h2+.foot{margin-top:4px}
     <div id="plot"><svg id="svg" tabindex="0" role="img"></svg><div id="tip" hidden></div></div>
     <div class="tw"><table id="table"><thead><tr><th>Close of</th><th>Forecast</th><th>80% range</th><th>95% range</th><th>Chance of a rise</th></tr></thead><tbody></tbody></table></div>
     <p class="foot" id="score"></p>
+    <section id="next">
+      <h2>Next daily close</h2>
+      <p class="say" id="nextSay"></p>
+      <p class="foot" id="nextNote"></p>
+      <form class="size" id="size">
+        <label>Account size<input id="acct" inputmode="decimal" autocomplete="off" placeholder="10,000"></label>
+        <label>Most I would lose in a bad day<input id="loss" inputmode="decimal" autocomplete="off" placeholder="100"></label>
+      </form>
+      <p class="say" id="sizeSay" role="status"></p>
+      <p class="foot">About 1 day in 20 moves further than this range, and prices can jump past any limit. This is arithmetic on the range, not advice. Your numbers stay in this browser.</p>
+    </section>
     <section id="track">
       <h2>Track record</h2>
       <p class="foot" id="trackNote"></p>
       <div class="tw"><table id="kinds"><thead><tr><th>Forecast for</th><th>Scored</th><th>In 80% range</th><th>In 95% range</th><th>Verdict</th><th>Range quality</th><th>Price error</th></tr></thead><tbody></tbody></table></div>
       <p class="foot" id="trackHelp">Range quality compares with ranges of a fixed width, and price error compares with assuming no change.</p>
+      <div id="rivalBox"><h2>Model competition</h2>
+      <p class="foot">Rival models make their own forecasts at the same moments. Each cell shows how much better or worse the rival's 95% range scored than the main model's.</p>
+      <div class="tw"><table id="rivals"><thead><tr><th>Rival</th><th>This minute</th><th>15 min later</th><th>60 min later</th></tr></thead><tbody></tbody></table></div>
+      <p class="foot" id="rivalNote"></p></div>
+      <h2 id="daysHead">Day by day</h2>
       <div class="tw"><table id="days"><thead><tr><th>Day</th><th>This minute: scored</th><th>In 95% range</th><th>15 min later: scored</th><th>In 95% range</th><th>60 min later: scored</th><th>In 95% range</th></tr></thead><tbody></tbody></table></div>
     </section>
     <p class="foot">The ranges are the useful part. The chance of a rise is close to a coin flip and compares with the last completed minute. Research tool, not investment advice.</p>
@@ -162,11 +185,62 @@ function draw() {
       el('td', '', num(f[3], p) + ' to ' + num(f[4], p)), el('td', '', Math.round(f[5] * 100) + '%'));
     return tr;
   }));
+  notes(r);
+  nextClose(r);
   track(r);
+  rivals(r);
   $('score').textContent = (r.card && r.card.sets ? '' : r.scored ? 'Since you opened this, ' + r.in95 + ' of ' + r.scored + ' closes landed in the 95% range and ' + r.in80 + ' in the 80% range. Forecasts overlap, so one sharp move can cause several misses in a row. '
     : r.fc ? 'Forecasts are scored here once the actual prices arrive. ' : '')
     + 'Last update: ' + Math.round(r.net) + ' ms to fetch, ' + (r.calc / 1000).toFixed(2) + ' ms to compute.';
   chart(r);
+}
+
+const day = (t, o) => new Date(t * 1000).toLocaleDateString([], {weekday: 'short', day: 'numeric', month: 'short', ...o});
+function notes(r) {
+  const s = r.surprise, e = r.event, soon = e && e.t - data.now < 36 * 3600;
+  $('alert').hidden = !s;
+  if (s) $('alert').textContent = 'Bigger move than expected: ' + (s.move > 0 ? '+' : '−') + Math.abs(100 * s.move).toFixed(2) + '% in the ' + Math.round((s.to - s.from) / 60) + ' minutes to ' + hm(s.to)
+    + (data.now - s.to > 43200 ? ' (' + day(s.to) + ')' : '') + ', ' + s.ratio.toFixed(1) + ' times as far as the 95% range allowed.';
+  $('event').hidden = !e;
+  if (e) $('event').textContent = 'Next release: ' + e.name + ', ' + day(e.t) + ' at ' + hm(e.t) + '.'
+    + (e.moves ? ' It often moves this market sharply' + (soon ? ', and the ranges above do not allow for it.' : '.') : '');
+}
+const amount = id => { const v = parseFloat($(id).value.replace(/[^0-9.]/g, '')); return v > 0 ? v : 0; };
+const money = v => v.toLocaleString('en-US', {maximumFractionDigits: v < 100 ? 2 : 0});
+function nextClose(r) {
+  const o = r.outlook, p = r.price;
+  $('next').hidden = !o;
+  if (!o) return;
+  const down = 100 * (1 - o.r[2] / o.last), up = 100 * (o.r[3] / o.last - 1), worst = Math.max(up, down);
+  $('nextSay').textContent = 'The next daily close should be between ' + num(o.r[2], p) + ' and ' + num(o.r[3], p) + ', with 95% confidence.';
+  $('nextNote').textContent = 'That is −' + down.toFixed(1) + '% to +' + up.toFixed(1) + '% from the last close of ' + num(o.last, p) + ' on ' + day(o.day * 86400, {timeZone: 'UTC'}) + '. '
+    + (o.options ? 'Uses past prices and the volatility implied by options prices.' : 'Uses past prices only.');
+  const a = amount('acct'), l = amount('loss');
+  let t = '';
+  if (l && a && l > a) t = 'The loss is larger than the account.';
+  else if (l) {
+    const size = l / worst * 100;
+    t = 'A position worth about ' + money(size) + ' would lose ' + money(l) + ' if the price moved ' + worst.toFixed(1) + '% against it, the edge of the range.';
+    if (a) t += ' That is ' + (size / a * 100).toFixed(size < a / 10 ? 1 : 0) + '% of the account' + (size > a ? ', so it would need borrowed money or leverage.' : '.');
+  }
+  $('sizeSay').textContent = t;
+}
+for (const id of ['acct', 'loss']) {
+  try { $(id).value = localStorage.getItem('tsa-' + id) || ''; } catch (e) {}
+  $(id).oninput = () => { try { localStorage.setItem('tsa-' + id, $(id).value); } catch (e) {} if (data) draw(); };
+}
+$('size').onsubmit = e => e.preventDefault();
+
+const RIVALS = {'garch-emp-1': 'Learns from recent misses', 'garch-day-1': 'Knows the time of day', 'garch-news-1': 'Time of day and scheduled news'};
+function rivals(r) {
+  const on = r.rivals && r.rivals.some(v => v.k.some(k => k[0]));
+  $('rivalBox').hidden = !on;
+  if (!on) return;
+  const word = ['too early to judge', 'no clear difference', 'clearly better', 'clearly worse'];
+  $('rivals').tBodies[0].replaceChildren(...r.rivals.map(v => cells([RIVALS[v.id] || v.id, ...v.k.map(k => !k[0] ? '\u2013'
+    : (k[2] >= 0 ? '+' : '−') + Math.abs(100 * k[2]).toFixed(1) + '%, ' + word[k[3]])])));
+  const n = Math.max(...r.rivals.map(v => v.k[0][0]));
+  $('rivalNote').textContent = 'Based on ' + n.toLocaleString('en-US') + (n === 1 ? ' shared forecast' : ' shared forecasts') + ' for this minute. Early percentages jump around, so wait for a verdict.';
 }
 
 const pct = (a, n) => n ? (100 * a / n).toFixed(1) + '%' : '\u2013';
@@ -176,7 +250,7 @@ function cells(list) { const tr = el('tr'); tr.append(...list.map(t => el('td', 
 function track(r) {
   const c = r.card, any = c && c.sets, scored = any && c.kinds.some(k => k.n);
   $('kinds').hidden = !any;
-  $('days').hidden = $('trackHelp').hidden = !scored;
+  $('days').hidden = $('daysHead').hidden = $('trackHelp').hidden = !scored;
   if (!any) { $('trackNote').textContent = 'No forecasts have been logged for ' + r.symbol + ' yet. Schedule the logger to start a track record.'; return; }
   const since = new Date(c.first * 1000).toLocaleDateString([], {day: 'numeric', month: 'long', year: 'numeric'}), quiet = data.now - c.last;
   let note = c.sets.toLocaleString('en-US') + (c.sets === 1 ? ' set' : ' sets') + ' of forecasts logged since ' + since + ', each saved before its outcome was known. Last one ' + age(quiet) + ' ago.';
