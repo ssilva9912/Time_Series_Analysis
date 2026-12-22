@@ -41,7 +41,7 @@ flowchart LR
     N --> D
     E[Release calendar<br/>events.c] --> D
     E --> L
-    H[GitHub, every 30 min] -->|track-record branch| J[(Public forecast log)]
+    H[GitHub, every 15 min] -->|track-record branch| J[(Public forecast log)]
     L --> G[Score against<br/>what happened]
     K --> G
     G --> D

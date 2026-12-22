@@ -3,19 +3,21 @@
 name: Track record
 on:
   schedule:
-    - cron: "4,34 * * * 0-5"      # Sunday to Friday, UTC. GitHub may start late or skip runs.
+    # Sunday to Friday, UTC. GitHub skips many of these, so each run keeps logging for up to
+    # five hours, and one more waits in line to take over.
+    - cron: "4,34 * * * 0-5"
   workflow_dispatch:
   pull_request:                   # a trial run that saves nothing
-    paths: [".github/workflows/track-record.yml"]
+    paths: [".github/workflows/track-record.yml", ".github/track-record.sh"]
 permissions:
   contents: write
 concurrency:
-  group: track-record-${{ github.event_name }}
+  group: track-record${{ github.event_name == 'pull_request' && '-trial' || '' }}
   cancel-in-progress: false
 jobs:
   log:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache@v5
@@ -40,18 +42,12 @@ jobs:
             cd record && git checkout --orphan track-record && git rm -rqf .
             printf '# Track record\n\nForecasts saved by a scheduled job before their outcomes existed. Each commit shows when.\nThe files are described in `live/README.md` on the main branch.\n' > README.md
           fi
-      - name: Log forecasts
+      - name: Log forecasts and save each set
         shell: bash
-        run: live/build/tsa.exe log --data record
-      - name: Save
-        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
-        shell: bash
-        run: |
-          cd record
-          git add -A
-          git diff --cached --quiet && exit 0
-          git commit -qm "Forecasts $(date -u +'%Y-%m-%d %H:%M') UTC"
-          git push origin HEAD:track-record
+        env:
+          RUN_MINUTES: ${{ github.event_name == 'pull_request' && '0' || '300' }}
+          PUSH: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+        run: bash .github/track-record.sh record
       - name: Show what would be saved
         if: github.event_name == 'pull_request'
         shell: bash

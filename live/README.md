@@ -69,7 +69,7 @@ Release dates are in `src\events.inc` and run to the end of 2027. Check them now
 
 ## Logging on GitHub
 
-`.github/workflows/track-record.yml` logs forecasts about every 30 minutes on GitHub's computers, at no cost for a public repository, and saves them to the `track-record` branch. The commit times show when each forecast was made. GitHub may start runs late or skip some, and it pauses schedules in repositories with no activity for 60 days. To score that record, with the branch checked out in a folder called `record`:
+`.github/workflows/track-record.yml` logs forecasts every 15 minutes on GitHub's computers, at no cost for a public repository, and saves them to the `track-record` branch. The commit times show when each forecast was made. GitHub skips many scheduled starts, so each run keeps logging for up to five hours and another waits to take over. Runs stop early when the markets are closed, and replaced waiting runs show as cancelled, which is normal. Some gaps are still possible. GitHub pauses schedules in repositories with no activity for 60 days. To score that record, with the branch checked out in a folder called `record`:
 
 ```
 live\build\tsa.exe score --data record
