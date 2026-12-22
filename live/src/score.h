@@ -27,6 +27,10 @@ int log_load(const char *path, Entry **out, int *bad);
  * failure. Refuses entries whose target is not in the future of the time they were made. */
 int log_append(const char *path, const Entry *e, int n);
 
+/* Adds b's sets to *a in time order, except where *a already has that quarter hour.
+ * Returns the new count, or -1 with *a unchanged. */
+int log_merge(Entry **a, int na, const Entry *b, int nb);
+
 enum { V_EARLY, V_GOOD, V_NARROW, V_WIDE };
 
 typedef struct {

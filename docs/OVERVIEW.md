@@ -41,7 +41,9 @@ flowchart LR
     N --> D
     E[Release calendar<br/>events.c] --> D
     E --> L
-    H[GitHub, every 15 min] -->|track-record branch| J[(Public forecast log)]
+    H[GitHub, a few short<br/>runs a day] -->|track-record branch| J[(Public forecast log<br/>and scorecard)]
+    J -->|fills gaps| G
+    N -->|once a day| L
     L --> G[Score against<br/>what happened]
     K --> G
     G --> D
@@ -51,7 +53,7 @@ Refits happen after a forecast is published, so the display never waits for one.
 
 ## Test results
 
-Measured 17 December 2026. Minute results cover 7 days, so treat them as indicative. Rerun them with `tsa backtest`, `python research/market_tests.py` and `python research/new_information.py`. The first two include recorded bars, so the numbers will change as data builds up.
+Measured 17 December 2026. Minute results cover 7 days, so treat them as indicative. Rerun them with `tsa backtest`, `python research/market_tests.py`, `python research/new_information.py` and `python research/paper_portfolio.py`. The first two include recorded bars, so the numbers will change as data builds up.
 
 | Question | Test | Result |
 |---|---|---|
@@ -64,6 +66,7 @@ Measured 17 December 2026. Minute results cover 7 days, so treat them as indicat
 | Does a time-of-day adjustment help? | Hourly volatility factor, minute data | No significant gain yet, though the busiest hour is 3 to 12 times as volatile as the quietest |
 | Do options prices help the next-day range? | Walk-forward since 2012, options quotes a day late | Yes for gold and oil (t = 7.2 and 6.4, in both halves). VIX does not help the dollar index |
 | Do scheduled releases matter? | Two years of hourly bars | Yes for gold and the dollar index: a Fed decision or jobs report adds 9 to 25 average hours of variance. CPI is clear for the dollar index only. No clear effect on oil |
+| Are the ranges useful for sizing a position? | Paper test since 2012, same overall risk | They make risk steadier: oil's 60-day volatility stayed within 32% to 51%, against 17% to 68% at a fixed size. They do not clearly improve returns in any market, and gold's and oil's deepest falls were slightly worse |
 | Does MCMC change the forecast? | Bayesian GARCH-t versus maximum likelihood | Range width within 2% on full daily history |
 
 ## Track record

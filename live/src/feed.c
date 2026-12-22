@@ -6,7 +6,7 @@
 #include <string.h>
 #include "feed.h"
 
-struct Feed { HINTERNET session, conn; char *buf; size_t cap; };
+struct Feed { HINTERNET session, conn; char *buf; size_t cap, len; };
 
 double now_ms(void)
 {
@@ -17,7 +17,7 @@ double now_ms(void)
     return 1000.0 * (double)t.QuadPart / (double)f.QuadPart;
 }
 
-Feed *feed_open(void)
+static Feed *open_host(const wchar_t *host)
 {
     Feed *f = calloc(1, sizeof *f);
     if (!f) return NULL;
@@ -26,11 +26,13 @@ Feed *feed_open(void)
         DWORD gz = WINHTTP_DECOMPRESSION_FLAG_ALL;
         WinHttpSetOption(f->session, WINHTTP_OPTION_DECOMPRESSION, &gz, sizeof gz);
         WinHttpSetTimeouts(f->session, 5000, 5000, 5000, 10000);
-        f->conn = WinHttpConnect(f->session, L"query1.finance.yahoo.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+        f->conn = WinHttpConnect(f->session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
     }
     if (!f->conn) { feed_close(f); return NULL; }
     return f;
 }
+
+Feed *feed_open(void) { return open_host(L"query1.finance.yahoo.com"); }
 
 void feed_close(Feed *f)
 {
@@ -63,6 +65,7 @@ static int http_get(Feed *f, const wchar_t *path)
         len += got;
     }
     f->buf[len] = 0;
+    f->len = len;
     result = status == 200 ? 0 : (int)status;
 done:
     WinHttpCloseHandle(q);
@@ -165,5 +168,22 @@ int feed_chart(Feed *f, const char *symbol, const char *range, const char *inter
     if (rc) return rc;
     rc = chart_parse(f->buf, strcmp(interval, "1d") ? 60 : 86400, out);
     if (parse_ms) *parse_ms = now_ms() - t1;
+    return rc;
+}
+
+int feed_download(const char *host, const char *path, char **out, size_t *len)
+{
+    wchar_t h[128], p[256];
+    *out = NULL;
+    if (swprintf(h, 128, L"%hs", host) < 0 || swprintf(p, 256, L"%hs", path) < 0) return -1;
+    Feed *f = open_host(h);
+    if (!f) return -1;
+    int rc = http_get(f, p);
+    if (!rc) {
+        *out = f->buf;
+        *len = f->len;
+        f->buf = NULL;
+    }
+    feed_close(f);
     return rc;
 }

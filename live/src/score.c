@@ -225,3 +225,21 @@ void find_surprise(const Entry *e, int n, const char *model, double (*price_at)(
         *s = x;
     }
 }
+
+int log_merge(Entry **a, int na, const Entry *b, int nb)
+{
+    const Entry *x = *a;
+    Entry *m = malloc((na + nb + 1) * sizeof *m);
+    int i = 0, j = 0, n = 0;
+    if (!m) return -1;
+    while (i < na || j < nb) {
+        if (j == nb || (i < na && x[i].made / LOG_SLOT <= b[j].made / LOG_SLOT)) {
+            long long s = x[i].made / LOG_SLOT;
+            while (i < na && x[i].made / LOG_SLOT == s) m[n++] = x[i++];
+            while (j < nb && b[j].made / LOG_SLOT == s) j++;
+        } else m[n++] = b[j++];
+    }
+    free(*a);
+    *a = m;
+    return n;
+}

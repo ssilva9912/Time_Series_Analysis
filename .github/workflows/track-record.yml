@@ -1,11 +1,11 @@
-# Logs forecasts on GitHub's computers, so the record has no gaps when a PC is off and
-# its commits show when each forecast was made. Saved on the track-record branch.
+# Logs a few sets of forecasts a day on GitHub's computers and saves them on the track-record
+# branch, where the commit times show when each forecast was made.
 name: Track record
 on:
   schedule:
-    # Sunday to Friday, UTC. GitHub skips many of these, so each run keeps logging for up to
-    # five hours, and one more waits in line to take over.
-    - cron: "4,34 * * * 0-5"
+    # Sunday to Friday, UTC. This is a small research project, so it stays a light user: a run
+    # logs four sets in about 45 minutes, and starts only if the last one was 3 hours ago.
+    - cron: "4 * * * 0-5"
   workflow_dispatch:
   pull_request:                   # a trial run that saves nothing
     paths: [".github/workflows/track-record.yml", ".github/track-record.sh"]
@@ -17,19 +17,32 @@ concurrency:
 jobs:
   log:
     runs-on: windows-latest
-    timeout-minutes: 330
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v7
+      - name: Is it time for another run?
+        id: due
+        shell: bash
+        run: |
+          due=yes
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && git fetch -q --depth 1 origin track-record; then
+            age=$(( $(date +%s) - $(git log -1 --format=%ct FETCH_HEAD) ))
+            echo "Last saved $(( age / 60 )) minutes ago."
+            [ $age -lt 10800 ] && due=no
+          fi
+          echo "due=$due" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v5
+        if: steps.due.outputs.due == 'yes'
         id: build
         with:
           path: live/build/tsa.exe
           key: tsa-${{ hashFiles('live/src/**', 'live/build.bat') }}
       - name: Build
-        if: steps.build.outputs.cache-hit != 'true'
+        if: steps.due.outputs.due == 'yes' && steps.build.outputs.cache-hit != 'true'
         shell: cmd
         run: live\build.bat
       - name: Get the record so far
+        if: steps.due.outputs.due == 'yes'
         shell: bash
         run: |
           git config --global user.name "github-actions[bot]"
@@ -42,13 +55,14 @@ jobs:
             cd record && git checkout --orphan track-record && git rm -rqf .
             printf '# Track record\n\nForecasts saved by a scheduled job before their outcomes existed. Each commit shows when.\nThe files are described in `live/README.md` on the main branch.\n' > README.md
           fi
-      - name: Log forecasts and save each set
+      - name: Log forecasts, save each set, update the scorecard
+        if: steps.due.outputs.due == 'yes'
         shell: bash
         env:
-          RUN_MINUTES: ${{ github.event_name == 'pull_request' && '0' || '300' }}
+          RUN_MINUTES: ${{ github.event_name == 'pull_request' && '0' || '46' }}
           PUSH: ${{ github.event_name == 'pull_request' && '0' || '1' }}
         run: bash .github/track-record.sh record
       - name: Show what would be saved
         if: github.event_name == 'pull_request'
         shell: bash
-        run: tail -n 4 record/*.csv
+        run: tail -n 4 record/*.csv; cat record/README.md
