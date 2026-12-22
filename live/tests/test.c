@@ -278,6 +278,44 @@ int main(int argc, char **argv)
     CHECK(outlook_make(dd, dc, 1500, dd, di, 1400, &ou) && !ou.used_options);   /* stale quotes ignored */
     CHECK(!outlook_make(dd, dc, 100, dd, di, 100, &ou));
 
+    /* Merging logs: b fills the quarter hours a does not have, in time order */
+    Entry ma[3] = { entry(900, 960, 0), entry(900, 1860, 15), entry(3600, 3660, 0) };
+    Entry mb[4] = { entry(1000, 1060, 0), entry(1900, 1960, 0), entry(1900, 2860, 15), entry(5400, 5460, 0) };
+    Entry *mm = malloc(sizeof ma);
+    memcpy(mm, ma, sizeof ma);
+    CHECK(log_merge(&mm, 3, mb, 4) == 6);
+    CHECK(mm[0].made == 900 && mm[2].made == 1900 && mm[3].kind == 15 && mm[4].made == 3600 && mm[5].made == 5400);
+    CHECK(log_merge(&mm, 6, mb, 0) == 6);
+    free(mm);
+
+    /* Next-day log. 2027-01-08 is a Friday; New York is 5 hours behind UTC */
+    long long fri = 20826, noon = fri * 86400 + 17 * 3600;
+    CHECK(daily_base(noon - 60) == fri - 1);             /* Friday morning starts from Thursday */
+    CHECK(daily_base(noon) == 0);                        /* too late: the day is half over */
+    CHECK(daily_base(noon + 86400) == fri && daily_base(noon + 2 * 86400) == fri);   /* weekend */
+    CHECK(daily_base(noon + 3 * 86400 - 60) == fri);     /* Monday morning */
+    const char *dp = "build\\daily_test.csv";
+    remove(dp);
+    Outlook good = { .ok = 1, .used_options = 1, .day = fri, .last = 100, .lo80 = 98.8, .hi80 = 101.2, .lo95 = 98, .hi95 = 102,
+                     .past = { 98, 102, 97, 103 }, .sd = 100, .sd_garch = 150, .usual = 300 };
+    CHECK(daily_append(dp, &good, noon) == 0);           /* wrong day for this close */
+    CHECK(daily_append(dp, &good, noon + 86400) == 1);
+    DailyEntry *de = NULL;
+    int nd = daily_load(dp, &de, 0);
+    CHECK(nd == 2 && de[0].model == DM_PAST && de[0].hi95 == 103 && de[1].model == DM_OPTIONS && de[1].sd == 100);
+    CHECK(daily_load(dp, &de, nd) == 2);                 /* the same day from a second log is skipped */
+    long long cd[2] = { fri, fri + 3 };
+    double cc[2] = { 100, 97.5 };
+    DailyCard dk;
+    daily_score(de, nd, cd, cc, 1, &dk);
+    CHECK(dk.pending == 2 && dk.days == 0);
+    daily_score(de, nd, cd, cc, 2, &dk);
+    CHECK(dk.in95[DM_PAST] == 1 && dk.n[DM_OPTIONS] == 1 && dk.in95[DM_OPTIONS] == 0 && dk.pairs == 1 && dk.gain < 0);
+    NEAR(dk.worst_fixed, -2.5, 1e-9);
+    NEAR(dk.worst_sized, -5, 1e-9);                      /* 300 / 100 is capped at twice the size */
+    free(de);
+    remove(dp);
+
     puts(fails ? "FAILED" : "all tests passed");
     return fails != 0;
 }

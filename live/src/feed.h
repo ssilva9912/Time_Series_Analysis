@@ -25,6 +25,9 @@ void  feed_close(Feed *f);
 int feed_chart(Feed *f, const char *symbol, const char *range, const char *interval,
                Chart *out, double *net_ms, double *parse_ms);
 
+/* Fetches a small public text file. The caller frees *out. Returns 0, an HTTP status, or -1. */
+int feed_download(const char *host, const char *path, char **out, size_t *len);
+
 int chart_parse(const char *json, int bar_seconds, Chart *out);
 double now_ms(void);
 #endif

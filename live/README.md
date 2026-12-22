@@ -23,6 +23,7 @@ live\build\tsa.exe record GC=F              save new minute bars and exit
 live\build\tsa.exe log GC=F                  write down one set of forecasts and exit
 live\build\tsa.exe score GC=F                check logged forecasts against what happened
 live\build\tsa.exe outlook GC=F             range for the next daily close, and the next scheduled release
+live\build\tsa.exe report                   write the results as README.md in the data folder
 live\build\tsa.exe backtest GC=F            walk-forward test on recorded bars plus the last 7 days
 live\build\tsa.exe bench GC=F               measure latency
 ```
@@ -59,6 +60,8 @@ A rival is called better or worse only after about 100 independent forecasts, an
 
 `tsa outlook` and the dashboard give a 95% range for the next daily close. For gold and oil it averages GARCH-t with the volatility implied by options prices (`^GVZ` and `^OVX`). No free index was found to help for other tickers, so they use past prices only. The dashboard also turns the range into a position size from a loss you choose.
 
+`tsa log` also saves this range once per trading day, before noon in New York, to `live\data\<ticker>_daily.csv`. Both versions are saved, with and without options prices, and scored against the next close. The scorecard includes a small paper test: holding one unit every day against sizing it by the range. No money is involved.
+
 ## Scheduled releases
 
 Release dates are in `src\events.inc` and run to the end of 2027. Check them now and then, because agencies move them, and rebuild after editing.
@@ -69,13 +72,11 @@ Release dates are in `src\events.inc` and run to the end of 2027. Check them now
 
 ## Logging on GitHub
 
-`.github/workflows/track-record.yml` logs forecasts about every 30 minutes on GitHub's computers, at no cost for a public repository, and saves them to the `track-record` branch. The commit times show when each forecast was made. GitHub may start runs late or skip some, and it pauses schedules in repositories with no activity for 60 days. To score that record, with the branch checked out in a folder called `record`:
+`.github/workflows/track-record.yml` logs forecasts on GitHub's computers and saves them to the [`track-record` branch](https://github.com/ssilva9912/Time_Series_Analysis/tree/track-record), where commit times show when each was made. That page also shows a scorecard, rewritten after every run by `tsa report`.
 
-```
-live\build\tsa.exe score --data record
-```
+It is kept small on purpose. A run logs four sets in about 45 minutes, starts only if the last one was at least 3 hours ago, and stops at once if the markets are closed. So this record samples the day and does not cover all of it. GitHub skips some scheduled starts, and pauses schedules in repositories with no activity for 60 days.
 
-Yahoo keeps 7 days of minute prices, so older forecasts need saved bars to be scored. Copy the `_1m.csv` files from `live\data` into that folder.
+`tsa log --public` downloads that log to `live\data\github`, at most once an hour. `tsa score` and the dashboard then add its forecasts wherever this PC has none for that quarter hour. Your own file is never changed.
 
 ## Schedule both
 

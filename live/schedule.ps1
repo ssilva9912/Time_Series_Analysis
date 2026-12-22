@@ -47,7 +47,7 @@ Add-Job $recorder 'record' (New-ScheduledTaskTrigger -Daily -At $At) `
         -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 10))
 
 # A forecast cannot be made late, so a missed slot stays missed.
-Add-Job $logger $(if ($NoAlerts) { 'log' } else { 'log --notify' }) (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 15)) `
+Add-Job $logger $(if ($NoAlerts) { 'log --public' } else { 'log --notify --public' }) (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 15)) `
     (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5))
 
 "Scheduled for: $($list -join ', ')"
