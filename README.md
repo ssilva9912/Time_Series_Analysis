@@ -2,7 +2,7 @@
 
 How the forecasts from [Time_Series_Analysis](https://github.com/ssilva9912/Time_Series_Analysis) are doing. Each one was saved here before its outcome existed, and the commit times show when.
 
-**Updated 23 December 2026, 09:15 UTC.** A small research project, not investment advice.
+**Updated 23 December 2026, 17:00 UTC.** A small research project, not investment advice.
 
 ## Minute ranges
 
@@ -10,15 +10,15 @@ A good 95% range should catch the price about 95% of the time.
 
 | Market | Forecast for | Scored | In 80% range | In 95% range | Verdict |
 |---|---|---|---|---|---|
-| Gold | this minute | 29 | 75.9% | 96.6% | too early to judge |
-| Gold | 15 min later | 28 | 75.0% | 85.7% | too early to judge |
-| Gold | 60 min later | 23 | 91.3% | 100.0% | too early to judge |
-| US dollar index | this minute | 29 | 72.4% | 89.7% | too early to judge |
-| US dollar index | 15 min later | 28 | 82.1% | 85.7% | too early to judge |
-| US dollar index | 60 min later | 26 | 76.9% | 96.2% | too early to judge |
-| Oil | this minute | 28 | 78.6% | 89.3% | too early to judge |
-| Oil | 15 min later | 27 | 66.7% | 88.9% | too early to judge |
-| Oil | 60 min later | 22 | 77.3% | 100.0% | too early to judge |
+| Gold | this minute | 33 | 72.7% | 93.9% | too early to judge |
+| Gold | 15 min later | 32 | 71.9% | 84.4% | too early to judge |
+| Gold | 60 min later | 27 | 92.6% | 100.0% | too early to judge |
+| US dollar index | this minute | 33 | 69.7% | 87.9% | too early to judge |
+| US dollar index | 15 min later | 32 | 78.1% | 84.4% | too early to judge |
+| US dollar index | 60 min later | 30 | 76.7% | 96.7% | too early to judge |
+| Oil | this minute | 32 | 78.1% | 90.6% | too early to judge |
+| Oil | 15 min later | 31 | 64.5% | 87.1% | too early to judge |
+| Oil | 60 min later | 26 | 65.4% | 84.6% | too early to judge |
 
 ## Model competition
 
@@ -26,15 +26,15 @@ How much better (+) or worse (-) each rival's 95% ranges score than the main mod
 
 | Market | Rival | This minute | 15 min later | 60 min later |
 |---|---|---|---|---|
-| Gold | `garch-emp-1` | +0.1%, too early to judge | -5.8%, too early to judge | +0.7%, too early to judge |
-| Gold | `garch-day-1` | +6.5%, too early to judge | +5.6%, too early to judge | -6.0%, too early to judge |
-| Gold | `garch-news-1` | +6.5%, too early to judge | +5.6%, too early to judge | -6.0%, too early to judge |
-| US dollar index | `garch-emp-1` | -2.7%, too early to judge | -2.7%, too early to judge | -1.6%, too early to judge |
-| US dollar index | `garch-day-1` | -4.3%, too early to judge | +17.1%, too early to judge | +3.6%, too early to judge |
-| US dollar index | `garch-news-1` | -4.3%, too early to judge | +17.1%, too early to judge | +3.6%, too early to judge |
-| Oil | `garch-emp-1` | +1.8%, too early to judge | -1.5%, too early to judge | +2.3%, too early to judge |
-| Oil | `garch-day-1` | +8.9%, too early to judge | +9.3%, too early to judge | -4.6%, too early to judge |
-| Oil | `garch-news-1` | +8.9%, too early to judge | +9.3%, too early to judge | -4.6%, too early to judge |
+| Gold | `garch-emp-1` | -2.0%, too early to judge | -8.2%, too early to judge | +1.2%, too early to judge |
+| Gold | `garch-day-1` | +4.1%, too early to judge | +4.7%, too early to judge | -5.5%, too early to judge |
+| Gold | `garch-news-1` | +4.1%, too early to judge | +4.7%, too early to judge | -5.5%, too early to judge |
+| US dollar index | `garch-emp-1` | -2.5%, too early to judge | -2.7%, too early to judge | -1.8%, too early to judge |
+| US dollar index | `garch-day-1` | -0.2%, too early to judge | +15.3%, too early to judge | +3.2%, too early to judge |
+| US dollar index | `garch-news-1` | -0.2%, too early to judge | +15.3%, too early to judge | +3.2%, too early to judge |
+| Oil | `garch-emp-1` | +1.0%, too early to judge | -1.8%, too early to judge | +12.0%, too early to judge |
+| Oil | `garch-day-1` | +7.1%, too early to judge | +8.7%, too early to judge | +1.1%, too early to judge |
+| Oil | `garch-news-1` | +7.1%, too early to judge | +8.7%, too early to judge | +1.1%, too early to judge |
 
 ## Next daily close
 
