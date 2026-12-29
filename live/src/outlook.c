@@ -5,6 +5,7 @@
 #include "events.h"
 #include "model.h"
 #include "outlook.h"
+#include "score.h"
 
 #define MIN_DAYS  500
 #define JUMP      3500.0        /* a daily move above 35% is a bad print or a roll, not a return */
@@ -15,15 +16,91 @@ const char *options_index(const char *s)
     return !strcmp(s, "GC=F") ? "^GVZ" : !strcmp(s, "CL=F") ? "^OVX" : NULL;
 }
 
-int outlook_make(const long long *day, const double *c, int n,
-                 const long long *iv_day, const double *iv, int niv, Outlook *o)
+int daily_rival(const char *s)
 {
-    double *r = malloc((n + 1) * sizeof *r);
+    return !strcmp(s, "CL=F") ? DM_HAR_OPTIONS : !strcmp(s, "DX-Y.NYB") ? DM_BLEND : 0;
+}
+
+static int cmp_dbl(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+#define HAR_K 5
+double har_sd(const double *r, const int *gap, const double *c, const double *hi, const double *lo,
+              const double *iv, int n)
+{
+    double *lx = malloc(3 * (n + 1) * sizeof *lx), *y2 = lx + n + 1, *lv = y2 + n + 1;
+    double A[HAR_K][HAR_K + 1] = {0}, b[HAR_K], sd = 0;
+    int m = 0, k = iv ? 5 : 4, last = 0;
+    if (!lx) return 0;
+    for (int i = 1; i < n; i++) {
+        if (gap[i] != 1 || (iv && !(iv[i] > 0))) continue;
+        /* The day's range including any jump from the last close. Bad highs and lows fall back to the closes. */
+        double h = fmax(fmax(c[i], c[i - 1]), hi[i]), l = fmin(c[i], c[i - 1]);
+        if (lo[i] > 0) l = fmin(l, lo[i]);
+        lx[m] = RET_SCALE * log(h / l);
+        y2[m] = r[i] * r[i];
+        lv[m++] = iv ? 2 * log(iv[i]) : 0;
+        last = i;
+    }
+    if (m < MIN_DAYS || last != n - 1) goto out;
+    double *tmp = malloc(m * sizeof *tmp);
+    if (!tmp) goto out;
+    memcpy(tmp, lx, m * sizeof *tmp);
+    qsort(tmp, m, sizeof *tmp, cmp_dbl);
+    double floor_ = 0.1 * (m % 2 ? tmp[m / 2] : (tmp[m / 2 - 1] + tmp[m / 2]) / 2);
+    free(tmp);
+    if (floor_ <= 0) goto out;
+    for (int i = 0; i < m; i++) lx[i] = 2 * log(fmax(lx[i], floor_)) - log(4 * log(2.0));   /* Parkinson */
+
+    /* Least squares by the normal equations; then the same rows again to match the size of past returns */
+    double mean_y = 0, mean_p = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 21; i < m; i++) {
+            double x[HAR_K] = { 1, lx[i], 0, 0, lv[i] }, p = 0;
+            for (int j = 0; j < 22; j++) {
+                if (j < 5) x[2] += lx[i - j] / 5;
+                x[3] += lx[i - j] / 22;
+            }
+            if (pass) for (int j = 0; j < k; j++) p += x[j] * b[j];
+            if (i == m - 1) { if (pass) sd = sqrt(exp(p) * mean_y / mean_p); }
+            else if (pass) { mean_y += y2[i + 1]; mean_p += exp(p); }
+            else for (int u = 0; u < k; u++) {
+                for (int v = 0; v < k; v++) A[u][v] += x[u] * x[v];
+                A[u][k] += x[u] * lx[i + 1];
+            }
+        }
+        if (pass) break;
+        for (int u = 0; u < k; u++) {
+            int best = u;
+            for (int v = u + 1; v < k; v++) if (fabs(A[v][u]) > fabs(A[best][u])) best = v;
+            if (fabs(A[best][u]) < 1e-9) goto out;
+            for (int w = 0; w <= k; w++) { double t = A[u][w]; A[u][w] = A[best][w]; A[best][w] = t; }
+            for (int v = 0; v < k; v++) {
+                if (v == u) continue;
+                double q = A[v][u] / A[u][u];
+                for (int w = u; w <= k; w++) A[v][w] -= q * A[u][w];
+            }
+        }
+        for (int u = 0; u < k; u++) b[u] = A[u][k] / A[u][u];
+    }
+    if (!isfinite(sd)) sd = 0;
+out:
+    free(lx);
+    return sd;
+}
+
+int outlook_make(const long long *day, const double *c, const double *hi, const double *lo, int n,
+                 const long long *iv_day, const double *iv, int niv, int rival, Outlook *o)
+{
+    double *r = malloc((n + 1) * sizeof *r), *q = calloc(n + 1, sizeof *q);
     int *gap = malloc((n + 1) * sizeof *gap);
     Params p;
     State st;
     memset(o, 0, sizeof *o);
-    if (!r || !gap || n < MIN_DAYS) goto out;
+    if (!r || !q || !gap || n < MIN_DAYS) goto out;
     for (int i = 0; i < n; i++) {
         r[i] = i ? RET_SCALE * log(c[i] / c[i - 1]) : 0;
         gap[i] = i && fabs(r[i]) < JUMP ? 1 : 2;         /* weekends count as one step, as in the research */
@@ -45,6 +122,7 @@ int outlook_make(const long long *day, const double *c, int n,
     for (int i = 0; i < n; i++) {
         while (k + 1 < niv && iv_day[k + 1] <= day[i]) k++;
         double v = k >= 0 && day[i] - iv_day[k] <= STALE ? 100 * iv[k] / sqrt(252) : 0;
+        q[i] = v;
         if (i == n - 1) now = v;
         else if (v > 0 && gap[i + 1] == 1) { yy += r[i + 1] * r[i + 1]; vv += v * v; m++; }
     }
@@ -61,20 +139,30 @@ int outlook_make(const long long *day, const double *c, int n,
     o->last = c[n - 1];
     o->day = day[n - 1];
     o->ok = 1;
+
+    double har = rival && hi && lo ? har_sd(r, gap, c, hi, lo, rival == DM_HAR_OPTIONS ? q : NULL, n) : 0;
+    if (har > 0) {
+        f.sd = o->sd_rival = rival == DM_BLEND ? sqrt((f.sd * f.sd + har * har) / 2) : har;
+        model_widths(&f, c[n - 1], t_quantile(0.90, p.nu) * unit, t_quantile(0.975, p.nu) * unit);
+        o->rival = rival;
+        o->riv[0] = f.lo80; o->riv[1] = f.hi80; o->riv[2] = f.lo95; o->riv[3] = f.hi95;
+    }
 out:
+    free(q);
     free(r);
     free(gap);
     return o->ok;
 }
 
 /* Daily bars are stamped with the start of their New York day. Today's is still forming. */
-static int completed(const Chart *ch, long long today, long long *day, double *c)
+static int completed(const Chart *ch, long long today, long long *day, double *c, double *hi, double *lo)
 {
     int n = 0;
     for (int i = 0; i < ch->n; i++) {
         long long d = et_day(ch->t[i]);
         if (d >= today || (n && d <= day[n - 1])) continue;
         day[n] = d;
+        if (hi) { hi[n] = ch->h[i]; lo[n] = ch->l[i]; }
         c[n++] = ch->c[i];
     }
     return n;
@@ -85,16 +173,19 @@ int outlook_fetch(Feed *f, Chart *ch, const char *symbol, long long now, Outlook
 {
     const char *ix = options_index(symbol);
     long long *day = malloc(2 * MAX_BARS * sizeof *day);
-    double *c = malloc(2 * MAX_BARS * sizeof *c);
-    int n = 0, niv = 0;
+    double *c = malloc(4 * MAX_BARS * sizeof *c), *hi = c + 2 * MAX_BARS, *lo = c + 3 * MAX_BARS;
+    int n = 0, niv = 0, full = ch->full;
     memset(out, 0, sizeof *out);
+    ch->full = 1;
     if (day && c && !feed_chart(f, symbol, "10y", "1d", ch, NULL, NULL)) {
-        n = completed(ch, et_day(now), day, c);
+        n = completed(ch, et_day(now), day, c, hi, lo);
         if (card) daily_score(e, ne, day, c, n, card);
+        ch->full = 0;
         if (ix && !feed_chart(f, ix, "10y", "1d", ch, NULL, NULL))
-            niv = completed(ch, et_day(now), day + MAX_BARS, c + MAX_BARS);
-        outlook_make(day, c, n, day + MAX_BARS, c + MAX_BARS, niv, out);
+            niv = completed(ch, et_day(now), day + MAX_BARS, c + MAX_BARS, NULL, NULL);
+        outlook_make(day, c, hi, lo, n, day + MAX_BARS, c + MAX_BARS, niv, daily_rival(symbol), out);
     }
+    ch->full = full;
     free(day);
     free(c);
     return out->ok;
@@ -102,7 +193,7 @@ int outlook_fetch(Feed *f, Chart *ch, const char *symbol, long long now, Outlook
 
 /* ---- live record ---- */
 
-const char *const DAILY_IDS[NDAILY] = { "garch-d-1", "options-d-1" };
+const char *const DAILY_IDS[NDAILY] = { "garch-d-1", "options-d-1", "har-options-d-1", "har-blend-d-1" };
 #define DAILY_HEADER "made,day,model,last,sd_bps,usual_bps,lo80,hi80,lo95,hi95\n"
 
 static int weekday(long long day) { int w = (int)((day + 4) % 7); return w >= 1 && w <= 5; }
@@ -171,14 +262,16 @@ int daily_load(const char *path, DailyEntry **e, int n)
 
 int daily_append(const char *path, const Outlook *o, long long now)
 {
-    char buf[512];
+    char buf[1024];
     int len = 0, torn = 0;
     if (!o->ok || !daily_base_ok(o->day, now)) return 0;
-    for (int m = 0; m <= (o->used_options ? DM_OPTIONS : DM_PAST); m++) {
-        const double *p = o->past;
-        double lo80 = m ? o->lo80 : p[0], hi80 = m ? o->hi80 : p[1], lo95 = m ? o->lo95 : p[2], hi95 = m ? o->hi95 : p[3];
+    for (int m = 0; m < NDAILY; m++) {
+        if (m == DM_OPTIONS ? !o->used_options : m > DM_OPTIONS && m != o->rival) continue;
+        const double now4[4] = { o->lo80, o->hi80, o->lo95, o->hi95 };
+        const double *p = m == DM_PAST ? o->past : m == DM_OPTIONS ? now4 : o->riv;
+        double sd = m == DM_PAST ? o->sd_garch : m == DM_OPTIONS ? o->sd : o->sd_rival;
         len += snprintf(buf + len, sizeof buf - len, "%lld,%lld,%s,%.9g,%.6g,%.6g,%.9g,%.9g,%.9g,%.9g\n", now, o->day,
-                        DAILY_IDS[m], o->last, m ? o->sd : o->sd_garch, o->usual, lo80, hi80, lo95, hi95);
+                        DAILY_IDS[m], o->last, sd, o->usual, p[0], p[1], p[2], p[3]);
     }
     FILE *f = fopen(path, "rb");
     if (f) {
@@ -202,20 +295,30 @@ static double daily_loss(double y, const DailyEntry *e)
 
 void daily_score(const DailyEntry *e, int n, const long long *day, const double *c, int nc, DailyCard *k)
 {
-    double past = 0, opt = 0, sq_f = 0, sq_s = 0;
+    double past = 0, opt = 0, sq_f = 0, sq_s = 0, base = 0, sum = 0, sum2 = 0;
     memset(k, 0, sizeof *k);
     for (int i = 0; i < n; i++) {
         int j = nc;
         while (j > 0 && day[j - 1] > e[i].day) j--;
         if (j == nc) { k->pending++; continue; }
         double p = c[j], y = 1e4 * log(p / e[i].last);
-        const DailyEntry *o = NULL;
+        const DailyEntry *o = NULL, *rv = NULL;
         k->n[e[i].model]++;
         k->in80[e[i].model] += p >= e[i].lo80 && p <= e[i].hi80;
         k->in95[e[i].model] += p >= e[i].lo95 && p <= e[i].hi95;
-        for (int m = 0; m < n; m++) if (e[m].day == e[i].day && e[m].model == DM_OPTIONS) o = &e[m];
+        for (int m = 0; m < n; m++) {
+            if (e[m].day != e[i].day) continue;
+            if (e[m].model == DM_OPTIONS) o = &e[m];
+            if (e[m].model > DM_OPTIONS) rv = &e[m];
+        }
         if (e[i].model != DM_PAST) continue;
         if (o) { k->pairs++; past += daily_loss(y, &e[i]); opt += daily_loss(y, o); }
+        if (rv && rv->made == e[i].made) {               /* logged together, so on the same information */
+            double b = daily_loss(y, o ? o : &e[i]), d = b - daily_loss(y, rv);
+            k->rival = rv->model;
+            k->rival_n++;
+            base += b; sum += d; sum2 += d * d;
+        }
         /* Paper portfolio: one row a day, sized with the best range there is for this market. */
         double sd = o ? o->sd : e[i].sd, size = e[i].usual / sd;
         if (size > SIZE_CAP) size = SIZE_CAP;
@@ -227,5 +330,12 @@ void daily_score(const DailyEntry *e, int n, const long long *day, const double 
         if (sized < k->worst_sized) k->worst_sized = sized;
     }
     k->gain = past > 0 ? 1 - opt / past : 0;
+    if (k->rival_n > 1) {
+        int m = k->rival_n;
+        double var = (sum2 - sum * sum / m) / (m - 1);
+        k->rival_gain = sum / base;
+        k->rival_t = var > 0 ? sum / m / sqrt(var / m) : 0;      /* one forecast a day, so no overlap */
+        k->rival_verdict = m < 100 ? D_EARLY : k->rival_t > 2.8 ? D_BETTER : k->rival_t < -2.8 ? D_WORSE : D_EVEN;
+    }
     if (k->days) { k->big_fixed = sqrt(sq_f / k->days); k->big_sized = sqrt(sq_s / k->days); }
 }

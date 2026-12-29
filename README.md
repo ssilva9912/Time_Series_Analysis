@@ -25,6 +25,7 @@ The minute results cover only 7 days, so treat them as indicative. The [overview
 | [`live/`](live/README.md) | The live system in C: dashboard, data recorder, forecast log, backtest and tests |
 | [`research/market_tests.py`](research/market_tests.py) | Out-of-sample comparisons of volatility models, direction tests and an MCMC check |
 | [`research/new_information.py`](research/new_information.py) | Tests of options prices and scheduled releases |
+| [`research/next_day_models.py`](research/next_day_models.py) | HAR, Bayesian and conformal methods compared for the next daily close |
 | [`research/paper_portfolio.py`](research/paper_portfolio.py) | A paper test of sizing positions by the forecast range |
 | [`docs/OVERVIEW.md`](docs/OVERVIEW.md) | Executive summary, system diagram and results |
 

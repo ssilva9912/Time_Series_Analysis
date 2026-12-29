@@ -62,6 +62,15 @@ A rival is called better or worse only after about 100 independent forecasts, an
 
 `tsa log` also saves this range once per trading day, before noon in New York and allowing for US holidays, to `live\data\<ticker>_daily.csv`. Both versions are saved, with and without options prices, and scored against the next close. The scorecard includes a small paper test: holding one unit every day against sizing it by the range. No money is involved.
 
+Two rivals are saved beside it, each only in the market where it did better on past data:
+
+| Model | Market | What it adds |
+|---|---|---|
+| `har-options-d-1` | Oil | A HAR regression ([Corsi, 2009](https://papers.ssrn.com/abstract=1365738)) on daily highs and lows, plus options prices |
+| `har-blend-d-1` | Dollar index | The current model averaged with a HAR regression |
+
+Both were only 1% to 2% better since 2012 (`research/next_day_models.py`). A gain that small would take ten years or more to prove live, so the log mainly checks that they behave. Nothing switches automatically.
+
 ## Scheduled releases
 
 Release dates are in `src\events.inc` and run to the end of 2027. Check them now and then, because agencies move them, and rebuild after editing.
