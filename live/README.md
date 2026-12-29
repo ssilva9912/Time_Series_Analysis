@@ -60,7 +60,7 @@ A rival is called better or worse only after about 100 independent forecasts, an
 
 `tsa outlook` and the dashboard give a 95% range for the next daily close. For gold and oil it averages GARCH-t with the volatility implied by options prices (`^GVZ` and `^OVX`). No free index was found to help for other tickers, so they use past prices only. The dashboard also turns the range into a position size from a loss you choose.
 
-`tsa log` also saves this range once per trading day, before noon in New York, to `live\data\<ticker>_daily.csv`. Both versions are saved, with and without options prices, and scored against the next close. The scorecard includes a small paper test: holding one unit every day against sizing it by the range. No money is involved.
+`tsa log` also saves this range once per trading day, before noon in New York and allowing for US holidays, to `live\data\<ticker>_daily.csv`. Both versions are saved, with and without options prices, and scored against the next close. The scorecard includes a small paper test: holding one unit every day against sizing it by the range. No money is involved.
 
 ## Scheduled releases
 

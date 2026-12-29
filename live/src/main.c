@@ -789,7 +789,7 @@ static int log_daily(Feed *feed, Chart *ch, const char *sym, const char *stamp)
     if (!base) return 0;
     snprintf(path, sizeof path, "%s\\%s_daily.csv", data_dir, sym);
     int n = daily_load(path, &e, 0), done = 0;
-    for (int i = 0; i < n; i++) done |= e[i].day == base;
+    for (int i = 0; i < n; i++) done |= e[i].day >= base;
     free(e);
     if (done || !outlook_fetch(feed, ch, sym, now, &o, NULL, 0, NULL)) return 0;
     int rc = daily_append(path, &o, (long long)time(NULL));

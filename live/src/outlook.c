@@ -107,12 +107,43 @@ const char *const DAILY_IDS[NDAILY] = { "garch-d-1", "options-d-1" };
 
 static int weekday(long long day) { int w = (int)((day + 4) % 7); return w >= 1 && w <= 5; }
 
+int us_holiday(long long day)
+{
+    /* Year, month and day of the month (Howard Hinnant's civil_from_days) */
+    long long z = day + 719468, era = z / 146097, doe = z - era * 146097;
+    long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int doy = (int)(doe - (365 * yoe + yoe / 4 - yoe / 100)), mp = (5 * doy + 2) / 153;
+    int d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9, y = (int)(yoe + era * 400) + (m <= 2);
+    int w = (int)((day + 4) % 7), mon = w == 1, fri = w == 5;
+
+    /* Fixed dates: a Sunday moves to Monday, and a Saturday to Friday, except New Year's Day */
+    if (m == 1 && (d == 1 || (d == 2 && mon))) return 1;
+    if (m == 6 && y >= 2022 && (d == 19 || (d == 20 && mon) || (d == 18 && fri))) return 1;
+    if (m == 7 && (d == 4 || (d == 5 && mon) || (d == 3 && fri))) return 1;
+    if (m == 12 && (d == 25 || (d == 26 && mon) || (d == 24 && fri))) return 1;
+    /* Martin Luther King Day, Presidents' Day, Memorial Day, Labor Day, Thanksgiving */
+    if (mon && ((m <= 2 && d >= 15 && d <= 21) || (m == 5 && d >= 25) || (m == 9 && d <= 7))) return 1;
+    if (m == 11 && w == 4 && d >= 22 && d <= 28) return 1;
+    /* Good Friday, two days before Easter (Gregorian computus) */
+    if (!fri || m < 3 || m > 4) return 0;
+    int a = y % 19, b = y / 100, c = y % 100, h = (19 * a + b - b / 4 - (b - (b + 8) / 25 + 1) / 3 + 15) % 30;
+    int l = (32 + 2 * (b % 4) + 2 * (c / 4) - h - c % 4) % 7, k = (a + 11 * h + 22 * l) / 451, e = h + l - 7 * k + 114;
+    int easter = (e / 31 - 3) * 31 + e % 31 + 1;         /* counted from 1 March */
+    return (m - 3) * 31 + d == easter - 2;
+}
+
 long long daily_base(long long now)
 {
     long long d = et_day(now);
     if (weekday(d) && et_hour(now) >= 12) return 0;
-    do d--; while (!weekday(d));
+    do d--; while (!weekday(d) || us_holiday(d));
     return d;
+}
+
+int daily_base_ok(long long day, long long now)
+{
+    long long base = daily_base(now);
+    return base && day >= base && day < et_day(now) && weekday(day);
 }
 
 int daily_load(const char *path, DailyEntry **e, int n)
@@ -124,7 +155,7 @@ int daily_load(const char *path, DailyEntry **e, int n)
         DailyEntry x;
         if (sscanf(line, "%lld,%lld,%23[^,],%lf,%lf,%lf,%lf,%lf,%lf,%lf%c", &x.made, &x.day, id, &x.last, &x.sd,
                    &x.usual, &x.lo80, &x.hi80, &x.lo95, &x.hi95, &end) != 11 || end != '\n' || x.last <= 0 ||
-            x.sd <= 0 || x.usual <= 0 || x.lo95 <= 0 || x.lo95 > x.hi95 || daily_base(x.made) != x.day) continue;
+            x.sd <= 0 || x.usual <= 0 || x.lo95 <= 0 || x.lo95 > x.hi95 || !daily_base_ok(x.day, x.made)) continue;
         for (x.model = 0; x.model < NDAILY && strcmp(id, DAILY_IDS[x.model]); x.model++) ;
         int seen = x.model == NDAILY;
         for (int i = 0; i < n && !seen; i++) seen = (*e)[i].day == x.day && (*e)[i].model == x.model;
@@ -142,7 +173,7 @@ int daily_append(const char *path, const Outlook *o, long long now)
 {
     char buf[512];
     int len = 0, torn = 0;
-    if (!o->ok || o->day != daily_base(now)) return 0;
+    if (!o->ok || !daily_base_ok(o->day, now)) return 0;
     for (int m = 0; m <= (o->used_options ? DM_OPTIONS : DM_PAST); m++) {
         const double *p = o->past;
         double lo80 = m ? o->lo80 : p[0], hi80 = m ? o->hi80 : p[1], lo95 = m ? o->lo95 : p[2], hi95 = m ? o->hi95 : p[3];

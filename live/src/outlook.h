@@ -41,9 +41,13 @@ typedef struct {
     double worst_fixed, worst_sized, big_fixed, big_sized;  /* percent; big: root mean square day */
 } DailyCard;
 
-/* The one close a forecast made now may start from: the last weekday before today in New York. After
+/* Weekdays when US markets publish no daily price. One-off closures are not included. */
+int us_holiday(long long day);
+/* The close a forecast made now should start from: the last trading day before today in New York. After
  * noon that day's outcome is nearly known, so 0 is returned and nothing should be logged. */
 long long daily_base(long long now);
+/* Whether that close may be used. Also true if there turns out to be a price for a holiday since. */
+int daily_base_ok(long long day, long long now);
 int  daily_load(const char *path, DailyEntry **e, int n);   /* appends to *e; skips days already there */
 int  daily_append(const char *path, const Outlook *o, long long now);   /* 1 written, 0 not due, -1 failed */
 void daily_score(const DailyEntry *e, int n, const long long *day, const double *c, int nc, DailyCard *card);

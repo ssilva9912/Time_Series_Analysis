@@ -294,6 +294,14 @@ int main(int argc, char **argv)
     CHECK(daily_base(noon) == 0);                        /* too late: the day is half over */
     CHECK(daily_base(noon + 86400) == fri && daily_base(noon + 2 * 86400) == fri);   /* weekend */
     CHECK(daily_base(noon + 3 * 86400 - 60) == fri);     /* Monday morning */
+    /* Holidays. Days since 1970: 20811 is Thursday 24 December 2026, 20818 Thursday 31 December */
+    long long xmas = 20812 * 86400LL + 15 * 3600;        /* Friday 25 December, 10:00 in New York */
+    for (int i = 0; i <= 3; i++) CHECK(daily_base(xmas + i * 86400) == 20811);       /* Friday to Monday */
+    CHECK(daily_base(xmas + 4 * 86400) == 20815);
+    for (int i = 7; i <= 10; i++) CHECK(daily_base(xmas + i * 86400) == 20818);      /* New Year */
+    CHECK(daily_base_ok(20811, xmas + 3 * 86400) && daily_base_ok(20812, xmas + 3 * 86400));
+    CHECK(!daily_base_ok(20810, xmas + 3 * 86400) && !daily_base_ok(20815, xmas + 3 * 86400));
+    CHECK(!daily_base_ok(20813, xmas + 3 * 86400) && !daily_base_ok(20811, xmas + 3 * 86400 + 2 * 3600));
     const char *dp = "build\\daily_test.csv";
     remove(dp);
     Outlook good = { .ok = 1, .used_options = 1, .day = fri, .last = 100, .lo80 = 98.8, .hi80 = 101.2, .lo95 = 98, .hi95 = 102,
