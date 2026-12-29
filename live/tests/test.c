@@ -46,8 +46,24 @@ static Entry entry(long long made, long long target, int kind)
 
 static double uniform(void) { return (rand() + 0.5) / (RAND_MAX + 1.0); }
 
+/* Prints the HAR volatility for the day after the last row of "close high low options" lines (0: none). */
+static int har_file(const char *path, int options)
+{
+    static double c[MAX_BARS], h[MAX_BARS], l[MAX_BARS], v[MAX_BARS], ret[MAX_BARS];
+    static int ok[MAX_BARS];
+    int n = 0;
+    FILE *f = fopen(path, "r");
+    if (!f) return 1;
+    while (n < MAX_BARS && fscanf(f, "%lf %lf %lf %lf", &c[n], &h[n], &l[n], &v[n]) == 4) n++;
+    fclose(f);
+    for (int i = 1; i < n; i++) { ret[i] = RET_SCALE * log(c[i] / c[i - 1]); ok[i] = 1; }
+    printf("%.10g\n", har_sd(ret, ok, c, h, l, options ? v : NULL, n));
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "har")) return har_file(argv[2], atoi(argv[3]));
     if (argc == 3 && !strcmp(argv[1], "fit")) return fit_file(argv[2]);
 
     /* Student t against published table values */
@@ -270,13 +286,29 @@ int main(int argc, char **argv)
         dc[i] = i ? dc[i - 1] * exp(20 * r[i] / RET_SCALE) : 100;
         di[i] = 40;
     }
-    CHECK(outlook_make(dd, dc, 1500, dd, di, 0, &ou) && !ou.used_options && ou.lo95 < ou.lo80 && ou.hi80 < ou.hi95);
-    CHECK(outlook_make(dd, dc, 1500, dd, di, 1500, &ou) && ou.used_options);
+    CHECK(outlook_make(dd, dc, NULL, NULL, 1500, dd, di, 0, 0, &ou) && !ou.used_options && ou.lo95 < ou.lo80 && ou.hi80 < ou.hi95);
+    CHECK(outlook_make(dd, dc, NULL, NULL, 1500, dd, di, 1500, 0, &ou) && ou.used_options);
     double rms = 0;
     for (int i = 1; i < 1500; i++) rms += 400 * r[i] * r[i] / 1499;
     NEAR(ou.sd_options, sqrt(rms), 0.01);               /* constant quotes say only "the usual" */
-    CHECK(outlook_make(dd, dc, 1500, dd, di, 1400, &ou) && !ou.used_options);   /* stale quotes ignored */
-    CHECK(!outlook_make(dd, dc, 100, dd, di, 100, &ou));
+    CHECK(outlook_make(dd, dc, NULL, NULL, 1500, dd, di, 1400, 0, &ou) && !ou.used_options);   /* stale quotes ignored */
+    CHECK(!outlook_make(dd, dc, NULL, NULL, 100, dd, di, 100, 0, &ou));
+
+    /* Rivals: highs and lows twice as far out say nothing new once rescaled; missing ones fall back to closes */
+    static double dh[1500], dl[1500], dz[1500], d2h[1500], d2l[1500];
+    for (int i = 0; i < 1500; i++) {
+        double top = i ? fmax(dc[i], dc[i - 1]) : dc[i], low = i ? fmin(dc[i], dc[i - 1]) : dc[i];
+        dh[i] = top * 1.004; dl[i] = low / 1.004;
+        d2h[i] = low * pow(dh[i] / dl[i], 2); d2l[i] = low;
+    }
+    Outlook rv;
+    CHECK(outlook_make(dd, dc, dh, dl, 1500, dd, di, 1500, DM_BLEND, &rv) && rv.rival == DM_BLEND);
+    CHECK(rv.riv[2] < rv.riv[0] && rv.riv[1] < rv.riv[3] && rv.sd_rival > 0.3 * sqrt(rms) && rv.sd_rival < 3 * sqrt(rms));
+    double narrow = rv.sd_rival;
+    CHECK(outlook_make(dd, dc, d2h, d2l, 1500, dd, di, 1500, DM_BLEND, &rv));
+    NEAR(rv.sd_rival / narrow, 1, 1e-6);
+    CHECK(outlook_make(dd, dc, dz, dz, 1500, dd, di, 1500, DM_BLEND, &rv) && rv.rival == DM_BLEND);
+    CHECK(outlook_make(dd, dc, dh, dl, 1500, dd, di, 1400, DM_HAR_OPTIONS, &rv) && !rv.rival);   /* no fresh quote */
 
     /* Merging logs: b fills the quarter hours a does not have, in time order */
     Entry ma[3] = { entry(900, 960, 0), entry(900, 1860, 15), entry(3600, 3660, 0) };
@@ -321,6 +353,18 @@ int main(int argc, char **argv)
     CHECK(dk.in95[DM_PAST] == 1 && dk.n[DM_OPTIONS] == 1 && dk.in95[DM_OPTIONS] == 0 && dk.pairs == 1 && dk.gain < 0);
     NEAR(dk.worst_fixed, -2.5, 1e-9);
     NEAR(dk.worst_sized, -5, 1e-9);                      /* 300 / 100 is capped at twice the size */
+    CHECK(dk.rival == 0);
+    free(de);
+    remove(dp);
+    good.rival = DM_HAR_OPTIONS;
+    good.sd_rival = 120;
+    good.riv[0] = 98.5; good.riv[1] = 101.5; good.riv[2] = 97.4; good.riv[3] = 102.6;
+    CHECK(daily_append(dp, &good, noon + 86400) == 1);
+    de = NULL;
+    nd = daily_load(dp, &de, 0);
+    CHECK(nd == 3 && de[2].model == DM_HAR_OPTIONS && de[2].sd == 120 && de[2].lo95 == 97.4);
+    daily_score(de, nd, cd, cc, 2, &dk);
+    CHECK(dk.rival == DM_HAR_OPTIONS && dk.rival_n == 1 && dk.in95[DM_HAR_OPTIONS] == 1 && dk.rival_verdict == 0);
     free(de);
     remove(dp);
 

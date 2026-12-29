@@ -1026,6 +1026,11 @@ static int run_score(void)
             int b = dc.n[DM_OPTIONS] ? DM_OPTIONS : DM_PAST;
             printf("  next daily close: %d scored, %d inside the 95%% range, %d waiting\n", dc.n[b], dc.in95[b],
                    dc.pending ? 1 : 0);
+            if (dc.rival) {
+                static const char *const word[] = { "too early", "no clear difference", "BETTER", "worse" };
+                printf("  %s versus %s: %+.1f%% of %d (%s)\n", DAILY_IDS[dc.rival], DAILY_IDS[b],
+                       100 * dc.rival_gain, dc.rival_n, word[dc.rival_verdict]);
+            }
         }
         free(de);
     }
@@ -1142,7 +1147,18 @@ static int run_report(void)
         if (d->n[b]) fprintf(f, "%d of %d | %.1f%% | %.1f%% |\n", d->in95[b], d->n[b], d->worst_fixed, d->worst_sized);
         else fprintf(f, "- | - | - |\n");
     }
-    fprintf(f, "\nThe last two columns are a paper test, with no money involved: holding one unit every day, against holding less "
+    fprintf(f, "\n| Market | Rival | In 95%% range | Against the current model |\n|---|---|---|---|\n");
+    for (int i = 0; i < nrows; i++) {
+        const DailyCard *d = &daily[i];
+        int v = daily_rival(rows[i].symbol);
+        if (!v) continue;
+        fprintf(f, "| %s | `%s` | ", plain_name(rows[i].symbol), DAILY_IDS[v]);
+        if (d->n[v]) fprintf(f, "%d of %d | %+.1f%%, %s |\n", d->in95[v], d->n[v], 100 * d->rival_gain, word[d->rival_verdict]);
+        else fprintf(f, "- | not scored yet |\n");
+    }
+    fprintf(f, "\nThese rivals add each day's high and low. On past data they were only 1%% to 2%% better, and a gain that small "
+               "would take ten years or more to show here. This record mainly checks that they behave.\n");
+    fprintf(f, "\nThe worst-day columns are a paper test, with no money involved: holding one unit every day, against holding less "
                "when the range is wide and more when it is narrow. Costs are left out. It takes months of days to mean anything.\n");
     if (options) fprintf(f, "\nGold and oil ranges include the volatility implied by options prices.\n");
     fprintf(f, "\n## Files\n\n`*_forecasts.csv` and `*_daily.csv` hold the forecasts, and `*_outcomes.csv` the price at each target "
@@ -1183,6 +1199,7 @@ static int run_outlook(void)
                d, o.last, d, o.lo95, d, o.hi95, 100 * (o.lo95 / o.last - 1), 100 * (o.hi95 / o.last - 1));
         printf("%-9s daily volatility: %.2f%% from past prices", "", o.sd_garch / 100);
         if (o.used_options) printf(", %.2f%% from options prices", o.sd_options / 100);
+        if (o.rival) printf(", %.2f%% from the rival", o.sd_rival / 100);
         const Event *e = event_next(rows[i].symbol, now);
         if (e) {
             char clock[16];

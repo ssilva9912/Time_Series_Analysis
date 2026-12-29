@@ -12,19 +12,31 @@ typedef struct {
     double past[4];             /* the same four from past prices only */
     double sd, usual;           /* bps: expected for the next day, and typical over the history */
     double sd_garch, sd_options;   /* daily, bps; sd_options is rescaled to match past moves */
+    int    rival;               /* DM_HAR_OPTIONS, DM_BLEND, or 0 if there is none */
+    double sd_rival, riv[4];    /* its volatility, and lo80, hi80, lo95, hi95 */
 } Outlook;
+
+/* Models logged for the next daily close. The first two are the current ones. The rivals use a HAR
+ * regression on daily highs and lows, only in the market where each did better on past data. */
+enum { DM_PAST, DM_OPTIONS, DM_HAR_OPTIONS, DM_BLEND, NDAILY };
+extern const char *const DAILY_IDS[NDAILY];
+int daily_rival(const char *symbol);             /* 0 if there is none */
+
+/* Volatility of day n's return by HAR (Corsi 2009): log variance from the day's range, regressed on
+ * its last value and its 5- and 22-day means, and on log options variance if iv is given (0: no quote).
+ * r: returns in bps; gap: 1 if the return is usable. Returns 0 if there is too little to go on. */
+double har_sd(const double *r, const int *gap, const double *c, const double *hi, const double *lo,
+              const double *iv, int n);
 
 const char *options_index(const char *symbol);   /* NULL if there is none */
 
-/* daily: closes before today. iv: the options index, percent a year, or n = 0.
+/* c, hi, lo: days before today; hi and lo are needed only for a rival. iv: the options index, percent a year, or n = 0.
  * Both are sorted by day. Returns 0 if there is too little history. */
-int outlook_make(const long long *day, const double *c, int n,
-                 const long long *iv_day, const double *iv, int niv, Outlook *out);
+int outlook_make(const long long *day, const double *c, const double *hi, const double *lo, int n,
+                 const long long *iv_day, const double *iv, int niv, int rival, Outlook *out);
 
 /* ---- live record of the next-day range ---- */
 
-enum { DM_PAST, DM_OPTIONS, NDAILY };
-extern const char *const DAILY_IDS[NDAILY];
 typedef struct {
     long long made, day;        /* day: the close it starts from */
     int    model;
@@ -39,6 +51,8 @@ typedef struct {
     double gain;                /* how much lower the options model's interval score is, as a fraction */
     int days;                   /* paper portfolio: one unit held every day, against a sized one */
     double worst_fixed, worst_sized, big_fixed, big_sized;  /* percent; big: root mean square day */
+    int    rival, rival_n, rival_verdict;   /* the rival against the current model; verdict as for duels */
+    double rival_gain, rival_t;
 } DailyCard;
 
 /* Weekdays when US markets publish no daily price. One-off closures are not included. */
